@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd LaunchAgent template for copilot-telegram-remote.
+  scripts/install.sh fills in __NODE__, __APP__, __CTR_HOME__ and __PATH__ and installs it to
+  ~/Library/LaunchAgents/com.copilot-telegram-remote.plist.
+  A LaunchAgent runs in your GUI login session: it starts at login, restarts after crashes,
+  and keeps running whether or not VS Code or a terminal is open.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.copilot-telegram-remote</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE__</string>
+    <string>--disable-warning=ExperimentalWarning</string>
+    <string>--disable-warning=DEP0040</string>
+    <string>__APP__/apps/server/dist/main.js</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__APP__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CTR_HOME</key>
+    <string>__CTR_HOME__</string>
+    <key>PATH</key>
+    <string>__PATH__</string>
+    <key>NODE_ENV</key>
+    <string>production</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Restart on crash; a clean exit (code 0, e.g. launchctl stop) is respected. -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <!-- Wait at least 15s between restarts (also avoids hot-looping on a config error, exit 78). -->
+  <key>ThrottleInterval</key>
+  <integer>15</integer>
+
+  <key>ExitTimeOut</key>
+  <integer>10</integer>
+
+  <key>ProcessType</key>
+  <string>Standard</string>
+
+  <key>StandardOutPath</key>
+  <string>__CTR_HOME__/logs/service.log</string>
+  <key>StandardErrorPath</key>
+  <string>__CTR_HOME__/logs/service.err.log</string>
+</dict>
+</plist>

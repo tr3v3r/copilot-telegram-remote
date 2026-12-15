@@ -1,0 +1,15 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+*.db
+*.db-*
+logs/
+*.vsix
+.DS_Store
+build/
+*.dmg
+.build/
+.swiftpm/
+.vscode/
+.playwright-mcp/

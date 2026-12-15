@@ -1,0 +1,18 @@
+{
+  "name": "@ctr/adapter-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "bin": {
+    "copilot-remote-hook": "dist/hook.js"
+  },
+  "dependencies": {
+    "@ctr/core": "0.1.0",
+    "@ctr/session-registry": "0.1.0"
+  }
+}

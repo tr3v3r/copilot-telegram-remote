@@ -1,0 +1,19 @@
+{
+  "name": "@ctr/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "bin": {
+    "copilot-remote": "dist/cli.js"
+  },
+  "dependencies": {
+    "@ctr/adapter-cli": "0.1.0",
+    "@ctr/adapter-cloud": "0.1.0",
+    "@ctr/adapter-vscode": "0.1.0",
+    "@ctr/core": "0.1.0",
+    "@ctr/session-registry": "0.1.0",
+    "@ctr/telegram": "0.1.0",
+    "zod": "^3.24.0"
+  }
+}

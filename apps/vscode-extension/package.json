@@ -1,0 +1,70 @@
+{
+  "name": "copilot-telegram-remote",
+  "displayName": "Copilot Telegram Remote",
+  "description": "Connects this VS Code window to the local Copilot Telegram Remote service (presence, liveness, experimental chat submit).",
+  "version": "0.1.0",
+  "publisher": "local",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "copilotTelegramRemote.toggleMode",
+        "title": "Copilot Remote: Toggle Away/Present Mode"
+      },
+      {
+        "command": "copilotTelegramRemote.showStatus",
+        "title": "Copilot Remote: Show Status"
+      },
+      {
+        "command": "copilotTelegramRemote.testNotification",
+        "title": "Copilot Remote: Send Test Telegram Notification"
+      }
+    ],
+    "configuration": {
+      "title": "Copilot Telegram Remote",
+      "properties": {
+        "copilotTelegramRemote.serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:7391",
+          "description": "Local service URL (loopback only)."
+        },
+        "copilotTelegramRemote.envFile": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the service .env file containing CTR_SHARED_SECRET. Empty = ~/Library/Application Support/copilot-telegram-remote/.env"
+        },
+        "copilotTelegramRemote.autoAwayAfterMinutes": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Switch to away mode automatically after VS Code has been unfocused for this many minutes (0 = off). Returns to present mode when the window is focused again."
+        },
+        "copilotTelegramRemote.allowChatSubmit": {
+          "type": "boolean",
+          "default": false,
+          "description": "EXPERIMENTAL: allow /vscode_chat from Telegram to type text into the active Copilot chat panel. VS Code has no public API to target a specific existing chat session."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.95.0"
+  }
+}

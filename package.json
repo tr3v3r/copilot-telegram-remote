@@ -1,0 +1,41 @@
+{
+  "name": "copilot-telegram-remote-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Monitor and remotely control running GitHub Copilot sessions (CLI, VS Code, Cloud) from a private Telegram bot. macOS only.",
+  "type": "module",
+  "os": [
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "workspaces": [
+    "packages/core",
+    "packages/session-registry",
+    "packages/telegram",
+    "packages/adapters/cli",
+    "packages/adapters/vscode",
+    "packages/adapters/cloud",
+    "apps/server",
+    "apps/vscode-extension"
+  ],
+  "scripts": {
+    "build": "tsc -b tsconfig.json && npm run build -w apps/vscode-extension",
+    "clean": "rm -rf packages/*/dist packages/adapters/*/dist apps/*/dist packages/*/tsconfig.tsbuildinfo packages/adapters/*/tsconfig.tsbuildinfo apps/*/tsconfig.tsbuildinfo",
+    "start": "node apps/server/dist/main.js",
+    "dev": "npm run build && node apps/server/dist/main.js",
+    "setup": "node apps/server/dist/cli.js setup",
+    "doctor": "node apps/server/dist/cli.js doctor",
+    "test-notify": "node apps/server/dist/cli.js test-notify",
+    "install-hooks": "node apps/server/dist/cli.js install-hooks",
+    "typecheck": "tsc -b tsconfig.json --dry",
+    "app:build": "./scripts/build-macos-app.sh",
+    "app:deploy": "./scripts/deploy-macos-app.sh"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.7.0"
+  },
+  "license": "MIT"
+}

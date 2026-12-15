@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": ["src"],
+  "references": [
+    { "path": "../../packages/core" },
+    { "path": "../../packages/session-registry" },
+    { "path": "../../packages/telegram" },
+    { "path": "../../packages/adapters/cli" },
+    { "path": "../../packages/adapters/vscode" },
+    { "path": "../../packages/adapters/cloud" }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/session-registry" },
+    { "path": "packages/adapters/cli" },
+    { "path": "packages/adapters/vscode" },
+    { "path": "packages/adapters/cloud" },
+    { "path": "packages/telegram" },
+    { "path": "apps/server" }
+  ]
+}
