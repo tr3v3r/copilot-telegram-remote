@@ -13,7 +13,7 @@ It never creates replacement sessions. Everything goes through official, documen
 
 ---
 
-**Download:** [latest release](https://github.com/tr3v3r/copilot-telegram-remote/releases/latest): `Copilot-Remote-<version>.dmg`, universal (Apple silicon + Intel). Open it, drag the app to Applications, paste your bot token.
+**Download:** [latest release](https://github.com/tr3v3r/copilot-telegram-remote/releases/latest): `Copilot-Remote-<version>.dmg`, universal (Apple silicon + Intel). Drag the app to Applications, allow it once in **System Settings → Privacy & Security → Open Anyway**, then paste your bot token.
 
 ## Screenshots
 
@@ -110,7 +110,7 @@ git clone <your-repo-url> copilot-telegram-remote && cd copilot-telegram-remote 
 ```
 This builds the app, replaces `/Applications/Copilot Remote.app`, launches it, and waits until the background service runs the new build. Settings, bot token and history in `~/Library/Application Support/copilot-telegram-remote` are kept. On a Mac without a config, the setup window opens instead. Build requirements: Xcode command line tools (`xcode-select --install`), Node.js ≥ 22.13 and internet access (the bundled Node.js runtime is downloaded from nodejs.org and checksum-verified).
 
-The app is ad-hoc signed, not notarized. If you copy the DMG to another Mac, right-click the app and choose **Open** the first time, or run `xattr -dr com.apple.quarantine "/Applications/Copilot Remote.app"`.
+**First launch of a downloaded copy.** The app is ad-hoc signed, not notarized, so macOS blocks it the first time. Open it once, dismiss the warning, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Right-click → Open no longer bypasses Gatekeeper on recent macOS. Alternatively run `xattr -dr com.apple.quarantine "/Applications/Copilot Remote.app"`. After that, the app unblocks its bundled runtime by itself.
 
 ### Option B: script install
 

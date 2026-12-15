@@ -65,6 +65,14 @@ enum ServiceManager {
     return LaunchdState(loaded: true, running: st == "running", pid: field("pid").flatMap(Int.init), lastExit: field("last exit code"))
   }
 
+  /// A downloaded app has every file quarantined. Approving the app in Gatekeeper covers only the app itself, so the
+  /// bundled node (run by launchd and for hook installation) would be killed. Clear the flag on our own bundle and
+  /// confirm the runtime starts.
+  static func clearQuarantine() async -> Bool {
+    _ = await Shell.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", Paths.bundle.path])
+    return await Shell.run(Paths.node.path, ["-v"]).ok
+  }
+
   static func writePlist() throws {
     let fm = FileManager.default
     try fm.createDirectory(at: Paths.plist.deletingLastPathComponent(), withIntermediateDirectories: true)

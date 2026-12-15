@@ -37,6 +37,10 @@ final class AppModel: ObservableObject {
       SetupWindow.show()
       return
     }
+    if !(await ServiceManager.clearQuarantine()) {
+      showRuntimeBlockedAlert()
+      return
+    }
     guard configured else {
       SetupWindow.show()
       startPolling()
@@ -54,6 +58,21 @@ final class AppModel: ObservableObject {
     }
     startPolling()
     await refresh()
+  }
+
+  private func showRuntimeBlockedAlert() {
+    let command = "xattr -dr com.apple.quarantine \"\(Paths.bundle.path)\""
+    let alert = NSAlert()
+    alert.messageText = "macOS is blocking the app's bundled runtime"
+    alert.informativeText = "Copilot Remote couldn't unblock its own files. Run this in Terminal, then open the app again:\n\n\(command)"
+    alert.addButton(withTitle: "Copy Command and Quit")
+    alert.addButton(withTitle: "Quit")
+    NSApp.activate(ignoringOtherApps: true)
+    if alert.runModal() == .alertFirstButtonReturn {
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(command, forType: .string)
+    }
+    NSApp.terminate(nil)
   }
 
   func startPolling() {
