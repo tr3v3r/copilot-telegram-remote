@@ -1,5 +1,7 @@
 # Copilot Telegram Remote
 
+<p align="center"><img src="docs/screenshots/icon.png" width="96" alt="Copilot Remote icon"></p>
+
 Monitor and control your **already-running** GitHub Copilot agents on your Mac from a private Telegram bot on your iPhone.
 
 - Copilot **CLI** sessions (`copilot`) and **VS Code Agent mode** sessions: live status, approvals, questions, follow-up instructions, and stop.
@@ -10,6 +12,16 @@ It never creates replacement sessions. Everything goes through official, documen
 > **macOS only.** The Mac is the hub. It must stay **powered on, awake and online** while you're away. A sleeping or offline Mac means no notifications and no control.
 
 ---
+
+**Download:** [latest release](https://github.com/tr3v3r/copilot-telegram-remote/releases/latest): `Copilot-Remote-<version>.dmg`, universal (Apple silicon + Intel). Open it, drag the app to Applications, paste your bot token.
+
+## Screenshots
+
+| Dashboard (light) | Dashboard (dark) |
+|---|---|
+| <img src="docs/screenshots/dashboard-light.png" width="360" alt="Dashboard widget, light theme"> | <img src="docs/screenshots/dashboard-dark.png" width="360" alt="Dashboard widget, dark theme"> |
+
+The pinned dashboard widget, rendered from the real widget code with demo sessions. It shows Present/Away mode, session status, one-tap approve/deny and links to each session's topic. Telegram screenshots of the topic sidebar and approvals are coming.
 
 ## Capability matrix
 
