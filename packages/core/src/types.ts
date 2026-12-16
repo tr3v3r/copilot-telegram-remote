@@ -139,6 +139,9 @@ export interface SessionController {
   sendToVscodeChat(sessionId: string, text: string): Promise<DeliveryResult>
   getRemoteMode(): RemoteMode
   setRemoteMode(mode: RemoteMode, source: string): void
+  /** Away mode "allow all": non-dangerous tool calls are auto-approved instead of routed to Telegram. */
+  getAllowAll(): boolean
+  setAllowAll(on: boolean): void
   health(): HealthSnapshot
 }
 
@@ -146,6 +149,7 @@ export interface HealthSnapshot {
   uptimeSec: number
   telegram: 'connected' | 'connecting' | 'error'
   remoteMode: RemoteMode
+  allowAll: boolean
   activeSessions: number
   vscodeInstances: number
   cloud: 'disabled' | 'ok' | 'error'

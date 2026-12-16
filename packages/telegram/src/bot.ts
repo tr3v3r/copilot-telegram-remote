@@ -176,6 +176,7 @@ export class TelegramService {
       { command: 'logs', description: '<id> — recent activity' },
       { command: 'away', description: 'Route approvals/questions to Telegram' },
       { command: 'present', description: 'Handle prompts on the Mac' },
+      { command: 'allowall', description: '[on|off] — auto-approve tools in away mode' },
       { command: 'cleanup', description: 'Delete topics of projects with no live sessions' },
       { command: 'help', description: 'Help' },
     ])
@@ -1134,6 +1135,17 @@ export class TelegramService {
     })
     bot.command('away', (ctx) => this.setMode(ctx, 'away'))
     bot.command(['present', 'back'], (ctx) => this.setMode(ctx, 'present'))
+    bot.command('allowall', async (ctx) => {
+      const arg = (typeof ctx.match === 'string' ? ctx.match : '').trim().toLowerCase()
+      const on = arg === 'on' ? true : arg === 'off' ? false : !this.controller.getAllowAll()
+      this.controller.setAllowAll(on)
+      await ctx.reply(
+        on
+          ? '✅ <b>Allow all</b> is on: in away mode tool calls are auto-approved. Dangerous commands and sandbox escapes still ask here.'
+          : '🔐 <b>Allow all</b> is off: in away mode every tool approval is routed to Telegram.',
+        { parse_mode: 'HTML', disable_notification: true },
+      )
+    })
   }
 
   private modeKeyboard(mode: string): InlineKeyboard {
@@ -1276,6 +1288,17 @@ export class TelegramService {
           case 'A':
             result = await this.controller.respond(i.id, { type: 'approve', scope: 'session' })
             break
+          case 'L': {
+            if (i.kind !== 'permission' || i.dangerous || i.localOnly) return void answer('Not available for this request')
+            this.controller.setAllowAll(true)
+            const others = this.registry
+              .pendingInteractions()
+              .filter((p) => p.id !== i.id && p.kind === 'permission' && !p.dangerous && !p.localOnly)
+            for (const p of others) void this.controller.respond(p.id, { type: 'approve', scope: 'once' })
+            const r = await this.controller.respond(i.id, { type: 'approve', scope: 'once' })
+            await answer(`⚡ Allow all is on (/allowall off to undo). ${r.message}`)
+            return
+          }
           case 'd':
             result = await this.controller.respond(i.id, { type: 'deny' })
             break

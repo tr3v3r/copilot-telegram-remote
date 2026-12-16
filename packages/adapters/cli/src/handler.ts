@@ -71,6 +71,8 @@ export interface HookHandlerOptions {
   config: AppConfig
   logger: Logger
   getRemoteMode: () => RemoteMode
+  /** Away-mode "allow all": auto-approve non-dangerous tool calls instead of asking in Telegram. */
+  getAllowAll: () => boolean
 }
 
 /**
@@ -83,6 +85,7 @@ export class HookHandler {
   private readonly config: AppConfig
   private readonly log: Logger
   private readonly getRemoteMode: () => RemoteMode
+  private readonly getAllowAll: () => boolean
   private readonly isDangerous: (text: string) => boolean
   private readonly acks = new Map<string, PendingAck>()
   private readonly awaitingExecution = new Map<string, string>()
@@ -94,6 +97,7 @@ export class HookHandler {
     this.config = o.config
     this.log = o.logger.child({ component: 'hooks' })
     this.getRemoteMode = o.getRemoteMode
+    this.getAllowAll = o.getAllowAll
     this.isDangerous = buildDangerMatcher(o.config.DANGEROUS_COMMAND_PATTERNS)
   }
 
@@ -215,6 +219,11 @@ export class HookHandler {
     }
     if (this.getRemoteMode() === 'present') return { output: {} }
     if (this.config.PERMISSION_PASSTHROUGH_TOOLS.includes(info.toolName)) return { output: {} }
+    // Sandbox-bypass requests ignore a hook "allow", so they still go through the normal approval flow.
+    if (this.getAllowAll() && !info.dangerous && !info.sandboxBypass) {
+      this.registry.addActivity(session.id, 'approval', `${info.toolName} allowed (allow all)`)
+      return { output: { behavior: 'allow' } }
+    }
     if (!info.dangerous && !info.isShell && this.registry.isToolApprovedForSession(session.id, info.toolName)) {
       this.registry.addActivity(session.id, 'approval', `${info.toolName} allowed (approved for session via Telegram)`)
       return { output: { behavior: 'allow' } }

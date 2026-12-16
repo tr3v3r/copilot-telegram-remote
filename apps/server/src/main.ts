@@ -56,7 +56,13 @@ async function main(): Promise<void> {
 
   let telegram: TelegramService | null = null
   let controller: Controller
-  const hooks = new HookHandler({ registry, config, logger: log, getRemoteMode: () => controller.getRemoteMode() })
+  const hooks = new HookHandler({
+    registry,
+    config,
+    logger: log,
+    getRemoteMode: () => controller.getRemoteMode(),
+    getAllowAll: () => controller.getAllowAll(),
+  })
   const vscode = new VscodeBridge({
     logger: log,
     heartbeatTimeoutSec: config.VSCODE_HEARTBEAT_TIMEOUT_SEC,
@@ -70,6 +76,7 @@ async function main(): Promise<void> {
     vscode,
     cloud,
     initialMode: config.REMOTE_MODE_DEFAULT,
+    initialAllowAll: config.AWAY_ALLOW_ALL,
     telegramStatus: () => telegram?.status ?? 'connecting',
   })
   telegram = new TelegramService({ config, registry, controller, logger: log })

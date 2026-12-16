@@ -202,7 +202,7 @@ launchctl kickstart -k gui/$(id -u)/com.copilot-telegram-remote
 
 If you change `APPROVAL_TIMEOUT_SEC`, `QUESTION_TIMEOUT_SEC` or `IDLE_HOLD_SEC`, also re-run `./scripts/install.sh` (it re-generates hook timeouts).
 
-Key options: `REMOTE_MODE_DEFAULT`, `IDLE_HOLD_SEC`, `PROGRESS_NOTIFICATIONS` (`draft|edit|message|off`), `TELEGRAM_TOPICS` (`auto|off`), `TELEGRAM_DASHBOARD` (`widget|text|off`), `QUICK_REPLIES`, `PERMISSION_PASSTHROUGH_TOOLS`, `DANGEROUS_COMMAND_PATTERNS`, `KEEP_AWAKE`.
+Key options: `REMOTE_MODE_DEFAULT`, `AWAY_ALLOW_ALL`, `IDLE_HOLD_SEC`, `PROGRESS_NOTIFICATIONS` (`draft|edit|message|off`), `TELEGRAM_TOPICS` (`auto|off`), `TELEGRAM_DASHBOARD` (`widget|text|off`), `QUICK_REPLIES`, `PERMISSION_PASSTHROUGH_TOOLS`, `DANGEROUS_COMMAND_PATTERNS`, `KEEP_AWAKE`.
 
 ## Security
 
@@ -210,7 +210,7 @@ Key options: `REMOTE_MODE_DEFAULT`, `IDLE_HOLD_SEC`, `PROGRESS_NOTIFICATIONS` (`
 - Local API: binds to `127.0.0.1` (startup refuses non-loopback unless explicitly overridden), uses a shared-secret bearer token compared in constant time, a Host-header check (DNS-rebinding guard), zod-validated input, 1 MB body limit and rate limiting.
 - Secrets live only in the `600` env file. Bot token, shared secret and GitHub token are scrubbed from logs.
 - No shell is ever built from user input. Hook execution uses `exec` + args, not a shell.
-- Never auto-approves. Dangerous commands need a second tap, and sandbox-bypass requests can only be approved on the Mac.
+- Never auto-approves unless you turn on **allow all** (`/allowall` or `AWAY_ALLOW_ALL=true`). Even then, dangerous commands need a second tap, and sandbox-bypass requests can only be approved on the Mac.
 - Note: approval messages contain the commands and file paths the agent wants to use. They go only to your private bot chat.
 
 ---
@@ -222,6 +222,7 @@ Key options: `REMOTE_MODE_DEFAULT`, `IDLE_HOLD_SEC`, `PROGRESS_NOTIFICATIONS` (`
 | No messages at all | `npm run doctor`. Open the bot and press **Start** (bots can't message you first). Check that `TELEGRAM_ALLOWED_USER_IDS` is your numeric ID. |
 | Sessions don't appear | Restart the Copilot session after installing hooks. Check that `~/.copilot/hooks/copilot-telegram-remote.json` exists. In VS Code, select the **Copilot** session target, and check *Hooks* in the Agent Customizations editor. Managed/enterprise settings (`allowManagedHooksOnly`) can block user hooks. |
 | Approvals not arriving in Telegram | You're in **present** mode, so send `/away`. Tools listed in `PERMISSION_PASSTHROUGH_TOOLS` are never routed. |
+| Away mode asks for every tool even though the chat is set to "allow all" | Copilot runs the hook *before* its own allow-all check, and the hook can't see that setting. Send `/allowall on` (or set `AWAY_ALLOW_ALL=true`) to auto-approve in away mode. |
 | "Queued … session is idle" | Expected: no public API can wake an idle session. Use `/away` *before* the turn ends so it is held for your instruction. |
 | "Not delivered: the agent is no longer waiting" | You answered on the Mac, the hold timed out, or the turn was interrupted. |
 | Session shows 🔌 disconnected | The terminal or VS Code that hosted it was closed. |

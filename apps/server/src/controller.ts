@@ -38,6 +38,7 @@ export interface ControllerDeps {
   vscode: VscodeBridge
   cloud: CloudPoller | null
   initialMode: RemoteMode
+  initialAllowAll: boolean
   telegramStatus: () => HealthSnapshot['telegram']
 }
 
@@ -47,6 +48,7 @@ export class Controller extends EventEmitter<{ mode: [mode: RemoteMode, source: 
   constructor(private readonly d: ControllerDeps) {
     super()
     if (!d.registry.getSetting('remoteMode')) d.registry.setSetting('remoteMode', d.initialMode)
+    if (!d.registry.getSetting('awayAllowAll')) d.registry.setSetting('awayAllowAll', d.initialAllowAll ? 'on' : 'off')
   }
 
   capabilities(session: Session): AdapterCapabilities {
@@ -74,11 +76,20 @@ export class Controller extends EventEmitter<{ mode: [mode: RemoteMode, source: 
     this.emit('mode', mode, source)
   }
 
+  getAllowAll(): boolean {
+    return this.d.registry.getSetting('awayAllowAll') === 'on'
+  }
+
+  setAllowAll(on: boolean): void {
+    this.d.registry.setSetting('awayAllowAll', on ? 'on' : 'off')
+  }
+
   health(): HealthSnapshot {
     return {
       uptimeSec: Math.round((Date.now() - this.startedAt) / 1000),
       telegram: this.d.telegramStatus(),
       remoteMode: this.getRemoteMode(),
+      allowAll: this.getAllowAll(),
       activeSessions: this.d.registry.listSessions({ activeOnly: true, limit: 500 }).length,
       vscodeInstances: this.d.vscode.liveInstances().length,
       cloud: this.d.cloud ? this.d.cloud.status : 'disabled',

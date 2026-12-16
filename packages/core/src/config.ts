@@ -67,6 +67,7 @@ export const configSchema = z
     CTR_PORT: z.coerce.number().int().min(1024).max(65535).default(7391),
     CTR_ALLOW_NON_LOOPBACK: bool.default('false'),
     REMOTE_MODE_DEFAULT: z.enum(['present', 'away']).default('present'),
+    AWAY_ALLOW_ALL: bool.default('false'),
     APPROVAL_TIMEOUT_SEC: z.coerce.number().int().min(30).max(3600).default(600),
     QUESTION_TIMEOUT_SEC: z.coerce.number().int().min(30).max(3600).default(600),
     IDLE_HOLD_SEC: z.coerce.number().int().min(0).max(3600).default(900),

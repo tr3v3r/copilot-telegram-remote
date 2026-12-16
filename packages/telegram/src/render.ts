@@ -238,6 +238,7 @@ export function interactionKeyboard(i: Interaction, s: Session, confirmDanger = 
       kb.text('✅ Approve', `i:a:${i.id}`)
       if (!i.dangerous && !/^(bash|powershell|shell)$/i.test(i.toolName ?? '')) kb.text('✅ For session', `i:A:${i.id}`)
       kb.row()
+      if (!i.dangerous) kb.text('⚡ Allow all', `i:L:${i.id}`).row()
     }
     kb.text('❌ Deny', `i:d:${i.id}`).text('💻 On Mac', `i:m:${i.id}`).row()
     kb.text('⏹ Deny + stop agent', `i:s:${i.id}`)
@@ -277,6 +278,7 @@ export function renderHealth(h: HealthSnapshot): string {
     `Service uptime: ${formatDuration(h.uptimeSec * 1000)}`,
     `Telegram: ${h.telegram}`,
     `Remote mode: <b>${h.remoteMode}</b> ${h.remoteMode === 'away' ? '(approvals & questions are routed here)' : '(you answer on the Mac; Telegram monitors)'}`,
+    `Allow all (away): <b>${h.allowAll ? 'on' : 'off'}</b>${h.allowAll ? ' (only dangerous tool calls ask here)' : ''}`,
     `Active sessions: ${h.activeSessions}`,
     `VS Code windows connected: ${h.vscodeInstances}`,
     `Cloud agent monitoring: ${h.cloud}`,
@@ -297,6 +299,7 @@ export const HELP_TEXT = `<b>Copilot Remote — commands</b>
 /logs &lt;id&gt; — recent activity
 /away — route approvals/questions to Telegram
 /present — handle prompts on the Mac (Telegram only monitors)
+/allowall [on|off] — in away mode, auto-approve tool calls like the chat's "allow all" (dangerous ones still ask)
 /cleanup — delete topics of projects with no live sessions
 /vscode_chat &lt;id&gt; &lt;message&gt; — 🧪 type into VS Code's active chat panel (may not be the same session)
 /help — this help
