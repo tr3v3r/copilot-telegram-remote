@@ -21,7 +21,7 @@ It never creates replacement sessions. Everything goes through official, documen
 |---|---|
 | <img src="docs/screenshots/dashboard-light.png" width="360" alt="Dashboard widget, light theme"> | <img src="docs/screenshots/dashboard-dark.png" width="360" alt="Dashboard widget, dark theme"> |
 
-The pinned dashboard widget, rendered from the real widget code with demo sessions. It shows Present/Away mode, session status, one-tap approve/deny and links to each session's topic. Telegram screenshots of the topic sidebar and approvals are coming.
+The pinned dashboard widget, rendered from the real widget code with demo sessions. It shows Present/Away mode, session status, one-tap approve/deny and links to each session's project topic. Telegram screenshots of the topic sidebar and approvals are coming.
 
 ## Capability matrix
 
@@ -147,22 +147,24 @@ Create a fine-grained PAT with **Agent tasks: read**. To send `@copilot` instruc
 
 ## Telegram usage
 
-### Topics: one per session
-On startup the service switches the bot to **topic mode** with a topic sidebar (Bot API `setMySettings`). Each Copilot session gets its own topic, e.g. `#12 my-repo · CLI`, so the sidebar doubles as your session list. Set `TELEGRAM_TOPICS=off` to keep a single chat.
+### Topics: one per project
+On startup the service switches the bot to **topic mode** with a topic sidebar (Bot API `setMySettings`). Sessions are grouped by project: each repository gets one topic, e.g. `my-repo`, no matter how many CLI / VS Code / Cloud sessions run in it. Set `TELEGRAM_TOPICS=off` to keep a single chat.
 
-- **Just type in a session's topic** to talk to it. Text answers a pending question, continues a held turn, or is queued as an instruction. No session ID is needed.
+- A **chat** is one Copilot conversation. **Subagents** it starts (e.g. `task`/explore agents) are part of that chat, not separate sessions: their tool steps appear in its activity, approvals and questions are raised on it, and the card shows how many are running.
+- Each project topic has **one project card** showing the **latest active chat** in detail (status, task, pending request, last response) with its buttons (✅/❌ or 💬 Reply, ➕ instruction, ⏹ stop, 📜 logs). Other chats are hidden; **💬 Chats** opens a picker to show another one (📌 picked) and **↩ Follow latest** switches back. Chats waiting for you are flagged on the card even when hidden.
+- **Just type in the project topic** to talk to the chat shown on the card. **Reply to a `#N` message** to target that chat instead. Text answers a pending question, continues a held turn, or is queued as an instruction.
 - Your message gets a reaction instead of a reply: 👀 queued → 👍 delivered (hook confirmed), 🤷 not delivered (with an explanation).
-- Commands inside a topic default to that session, e.g. `/stop`, `/logs`, `/status`.
-- Approvals, questions and "turn complete" messages arrive in the session's topic **with sound**. Session cards, progress, completion and delivery notices are **silent**.
-- While a session works, its topic shows a live "working…" preview of the latest steps (Bot API `sendMessageDraft`; set `PROGRESS_NOTIFICATIONS=edit` for the old card edits).
-- Finished topics are renamed with ✅/❌/🔌. `/cleanup` (or 🧹 on the dashboard) deletes them.
+- Commands inside a topic default to the shown chat, e.g. `/stop`, `/logs`, `/status`. Give an id (`/stop 12`) to pick another chat of the project.
+- Approvals, questions and "turn complete" messages arrive in the project topic **with sound**. The project card, progress, completion and delivery notices are **silent**.
+- While a session works, its topic shows a live "working…" preview of the latest steps (Bot API `sendMessageDraft`; set `PROGRESS_NOTIFICATIONS=edit` for card edits instead).
+- `/cleanup` (or 🧹 on the dashboard) deletes topics of projects with no live sessions. Per-session topics from older versions are deleted automatically on upgrade.
 
 ### Dashboard
 `/start`, `/dashboard` or the **📊 Dashboard** keyboard button posts a pinned live dashboard. It's a Telegram **widget**: an interactive panel inside the message that updates in place. It shows:
 - Present/Away switch
-- every active session with its status
+- one row per project: the chat that needs you (else the shown/latest one) and how many other chats it has
 - ✅/❌ buttons for pending approvals (dangerous and sandbox-bypass requests need the topic's two-step confirmation)
-- tap a session to jump to its topic
+- tap a session to jump to its project topic
 
 If widgets aren't available, a pinned text dashboard is used instead (`TELEGRAM_DASHBOARD=widget|text|off`).
 
@@ -173,18 +175,18 @@ The persistent keyboard has **📊 Dashboard · 🏃 Away · 💻 Present**. Hel
 |---|---|
 | `/start` | welcome, connection status, keyboard, dashboard |
 | `/dashboard` | (re)post the pinned dashboard |
-| `/sessions` | active sessions with links to their topics |
+| `/sessions` | active sessions with links to their project topics |
 | `/status [id]` | service health, or one session card |
 | `/reply [id] <message>` | answers a pending question / held turn; otherwise sent as an instruction |
 | `/prompt [id] <message>` | additional instructions |
 | `/stop [id]` | stop (with confirmation) |
 | `/logs [id]` | recent activity |
 | `/away`, `/present` | remote mode |
-| `/cleanup` | delete topics of finished sessions |
+| `/cleanup` | delete topics of projects with no live sessions |
 | `/vscode_chat <id> <message>` | 🧪 type into VS Code's active chat panel (requires `copilotTelegramRemote.allowChatSubmit`) |
 | `/help` | help |
 
-`id` is the short number shown as `#12`, the full session ID, or a unique prefix. It's optional inside a session topic. Buttons that need text (**Reply**, **Send instruction**) use Telegram *ForceReply*. In a topic you can also just type.
+`id` is the short number shown as `#12`, the full session ID, or a unique prefix. It's optional inside a project topic (defaults to the session described above). Buttons that need text (**Reply**, **Send instruction**) use Telegram *ForceReply*. In a topic you can also just type.
 
 **Session cards** are edited in place as status changes. Every answer shows its real delivery state: ⏳ handing over → 📬 delivered (hook confirmed) / ⚠️ not delivered / ⌛ expired.
 

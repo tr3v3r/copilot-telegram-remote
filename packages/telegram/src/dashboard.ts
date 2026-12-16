@@ -2,8 +2,8 @@ import { InlineKeyboard } from 'grammy'
 import { escapeHtml as e, formatTime, truncate, type Interaction, type RemoteMode, type Session, type SessionStatus } from '@ctr/core'
 import { STATUS_LABEL } from './render.js'
 
-/** One session row in the widget's chat state: [ref, repo, agent, status, pending, threadId, check, flags]. */
-export type DashboardRow = [number, string, 'c' | 'v' | 'k', string, '' | 'p' | 'q' | 'i', number, string, number]
+/** One row (a project's shown chat) in the widget's chat state: [ref, repo, agent, status, pending, threadId, check, flags, other chats]. */
+export type DashboardRow = [number, string, 'c' | 'v' | 'k', string, '' | 'p' | 'q' | 'i', number, string, number, number]
 
 export interface DashboardState {
   v: 1
@@ -24,6 +24,8 @@ export interface DashboardSession {
   session: Session
   pending: Interaction | null
   threadId: number | null
+  /** other live chats of the same project (hidden behind this row) */
+  others?: number
 }
 
 const STATUS_CODE: Record<SessionStatus, string> = {
@@ -50,7 +52,7 @@ export function buildDashboardState(items: DashboardSession[], mode: RemoteMode,
   const sorted = [...items].sort((a, b) => needsYou(b) - needsYou(a) || b.session.ref - a.session.ref)
   const state: DashboardState = { v: 1, mo: mode === 'away' ? 'a' : 'p', t: Math.floor(Date.now() / 1000), n: 0, e: endedTopics, s: [] }
   if (message) state.m = truncate(message, 90)
-  for (const [idx, { session: s, pending, threadId }] of sorted.entries()) {
+  for (const [idx, { session: s, pending, threadId, others }] of sorted.entries()) {
     const live = pending?.state === 'pending' ? pending : null
     const row: DashboardRow = [
       s.ref,
@@ -61,6 +63,7 @@ export function buildDashboardState(items: DashboardSession[], mode: RemoteMode,
       threadId ?? 0,
       live ? interactionCheck(live) : '',
       live && (live.dangerous || live.localOnly) ? 1 : 0,
+      others ?? 0,
     ]
     state.s.push(row)
     if (Buffer.byteLength(JSON.stringify(state)) > MAX_STATE_BYTES) {
@@ -108,7 +111,7 @@ var s=st||{s:[],mo:"p",t:0,n:0,e:0},h='<div class="h"><b>Copilot</b><div class="
 if(!s.s.length)h+='<div class="e">No active sessions</div>';
 s.s.forEach(function(r){
 var th=r[5],pd=r[4];
-h+='<div class="r"><div class="i">'+(I[r[3]]||"•")+'</div><div class="n"'+(th?' data-l="'+th+'"':"")+'><div><b>#'+r[0]+"</b> "+esc(r[1])+"</div><small>"+G[r[2]]+" · "+(pd?P[pd]:L[r[3]])+"</small></div>";
+h+='<div class="r"><div class="i">'+(I[r[3]]||"•")+'</div><div class="n"'+(th?' data-l="'+th+'"':"")+'><div><b>#'+r[0]+"</b> "+esc(r[1])+"</div><small>"+G[r[2]]+" · "+(pd?P[pd]:L[r[3]])+(r[8]?" · +"+r[8]+" chat"+(r[8]>1?"s":""):"")+"</small></div>";
 if(pd==="p"&&!r[7])h+='<div class="a"><button data-q="a:'+r[0]+":"+r[6]+'">✅</button><button data-q="d:'+r[0]+":"+r[6]+'">❌</button></div>';
 else if(pd&&th)h+='<div class="a"><button data-l="'+th+'">Open</button></div>';
 h+="</div>"});
@@ -132,10 +135,10 @@ ask("r");W.ready();
 export function renderTextDashboard(items: DashboardSession[], mode: RemoteMode): string {
   const lines = [`📊 <b>Copilot dashboard</b> · ${mode === 'away' ? '🏃 Away' : '💻 Present'} · ${formatTime(Date.now())}`]
   if (!items.length) lines.push('', '<i>No active sessions.</i>')
-  for (const { session: s, pending } of items.slice(0, 15)) {
+  for (const { session: s, pending, others } of items.slice(0, 15)) {
     const live = pending?.state === 'pending' ? pending : null
     const need = live ? { permission: '🔐 approval needed', question: '❓ question', idle: '💬 waiting for you' }[live.kind] : STATUS_LABEL[s.status]
-    lines.push(`<b>#${s.ref}</b> ${e(truncate(s.repoName ?? '?', 30))} · ${need}`)
+    lines.push(`<b>#${s.ref}</b> ${e(truncate(s.repoName ?? '?', 30))} · ${need}${others ? ` · +${others} chat${others === 1 ? '' : 's'}` : ''}`)
   }
   return lines.join('\n')
 }

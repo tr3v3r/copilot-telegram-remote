@@ -93,7 +93,27 @@ CREATE TABLE IF NOT EXISTS topics (
   PRIMARY KEY (session_id, chat_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_topics_thread ON topics(chat_id, thread_id);
+CREATE TABLE IF NOT EXISTS project_topics (
+  project TEXT NOT NULL,
+  chat_id INTEGER NOT NULL,
+  thread_id INTEGER NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  card_message_id INTEGER,
+  PRIMARY KEY (project, chat_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_project_topics_thread ON project_topics(chat_id, thread_id);
+CREATE TABLE IF NOT EXISTS session_aliases (
+  alias_id TEXT PRIMARY KEY,
+  parent_id TEXT NOT NULL,
+  name TEXT,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_session_aliases_parent ON session_aliases(parent_id);
 `
+
+/** Columns added after the first release (CREATE TABLE IF NOT EXISTS doesn't add them to existing tables). */
+const MIGRATIONS = ['ALTER TABLE project_topics ADD COLUMN selected_session_id TEXT']
 
 function json<T>(value: unknown, fallback: T): T {
   if (typeof value !== 'string') return fallback
@@ -101,6 +121,26 @@ function json<T>(value: unknown, fallback: T): T {
     return JSON.parse(value) as T
   } catch {
     return fallback
+  }
+}
+
+export interface ProjectTopic {
+  project: string
+  chatId: number
+  threadId: number
+  name: string
+  cardMessageId: number | null
+  selectedSessionId: string | null
+}
+
+function rowToProjectTopic(r: Row): ProjectTopic {
+  return {
+    project: String(r.project),
+    chatId: Number(r.chat_id),
+    threadId: Number(r.thread_id),
+    name: String(r.name),
+    cardMessageId: r.card_message_id === null || r.card_message_id === undefined ? null : Number(r.card_message_id),
+    selectedSessionId: str(r.selected_session_id),
   }
 }
 
@@ -214,6 +254,8 @@ export interface RegistryEvents {
   session: [session: Session, prevStatus: SessionStatus | null]
   interaction: [interaction: Interaction]
   prompt: [prompt: QueuedPrompt]
+  /** A session row was deleted because it turned out to be a subagent of another chat. */
+  sessionRemoved: [sessionId: string]
 }
 
 type Waiter<T> = { resolve: (value: T | null) => void; timer: NodeJS.Timeout }
@@ -230,6 +272,13 @@ export class SessionRegistry extends EventEmitter<RegistryEvents> {
     this.db = new DatabaseSync(dbPath)
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;')
     this.db.exec(SCHEMA)
+    for (const sql of MIGRATIONS) {
+      try {
+        this.db.exec(sql)
+      } catch (err) {
+        if (!/duplicate column/i.test(String(err))) throw err
+      }
+    }
   }
 
   close(): void {
@@ -338,13 +387,57 @@ export class SessionRegistry extends EventEmitter<RegistryEvents> {
     const old = this.db
       .prepare(`SELECT id FROM sessions WHERE ended_at IS NOT NULL AND ended_at < ?`)
       .all(cutoff) as Row[]
-    for (const r of old) {
-      const id = String(r.id)
-      this.db.prepare('DELETE FROM interactions WHERE session_id = ?').run(id)
-      this.db.prepare('DELETE FROM prompts WHERE session_id = ?').run(id)
-      this.db.prepare('DELETE FROM tool_approvals WHERE session_id = ?').run(id)
-      this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
+    for (const r of old) this.deleteSession(String(r.id))
+    this.db.prepare('DELETE FROM session_aliases WHERE started_at < ? AND parent_id NOT IN (SELECT id FROM sessions)').run(cutoff)
+  }
+
+  deleteSession(id: string): void {
+    this.db.prepare('DELETE FROM interactions WHERE session_id = ?').run(id)
+    this.db.prepare('DELETE FROM prompts WHERE session_id = ?').run(id)
+    this.db.prepare('DELETE FROM tool_approvals WHERE session_id = ?').run(id)
+    this.db.prepare('DELETE FROM activity WHERE session_id = ?').run(id)
+    this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
+  }
+
+  // ---------- subagents (their hook events use their own session ID; they belong to the parent chat) ----------
+
+  /**
+   * Records that hook events with `aliasId` come from a subagent of `parentId`. A session that was already
+   * created for the subagent is folded away. Returns true when the alias is new.
+   */
+  setAlias(aliasId: string, parentId: string, name: string | null): boolean {
+    if (aliasId === parentId) return false
+    const root = this.aliasParent(parentId) ?? parentId
+    const result = this.db
+      .prepare('INSERT INTO session_aliases (alias_id, parent_id, name, started_at) VALUES (?, ?, ?, ?) ON CONFLICT(alias_id) DO NOTHING')
+      .run(aliasId, root, name, Date.now())
+    if (this.getSession(aliasId)) {
+      this.deleteSession(aliasId)
+      this.emit('sessionRemoved', aliasId)
     }
+    return Number(result.changes) > 0
+  }
+
+  aliasParent(aliasId: string): string | null {
+    const row = this.db.prepare('SELECT parent_id FROM session_aliases WHERE alias_id = ?').get(aliasId) as Row | undefined
+    return row ? String(row.parent_id) : null
+  }
+
+  aliasName(aliasId: string): string | null {
+    const row = this.db.prepare('SELECT name FROM session_aliases WHERE alias_id = ?').get(aliasId) as Row | undefined
+    return str(row?.name)
+  }
+
+  endAlias(aliasId: string): void {
+    this.db.prepare('UPDATE session_aliases SET ended_at = ? WHERE alias_id = ? AND ended_at IS NULL').run(Date.now(), aliasId)
+  }
+
+  /** Subagents of a chat that started recently and haven't stopped (stale ones are ignored). */
+  runningSubagents(parentId: string, maxAgeMs = 6 * 3_600_000): { id: string; name: string | null }[] {
+    const rows = this.db
+      .prepare('SELECT alias_id, name FROM session_aliases WHERE parent_id = ? AND ended_at IS NULL AND started_at > ? ORDER BY started_at')
+      .all(parentId, Date.now() - maxAgeMs) as Row[]
+    return rows.map((r) => ({ id: String(r.alias_id), name: str(r.name) }))
   }
 
   // ---------- interactions ----------
@@ -545,7 +638,51 @@ export class SessionRegistry extends EventEmitter<RegistryEvents> {
     this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
   }
 
-  // ---------- Telegram topics (one per session and chat) ----------
+  // ---------- Telegram project topics (one per project and chat) ----------
+
+  getProjectTopic(project: string, chatId: number): ProjectTopic | null {
+    const row = this.db.prepare('SELECT * FROM project_topics WHERE project = ? AND chat_id = ?').get(project, chatId) as Row | undefined
+    return row ? rowToProjectTopic(row) : null
+  }
+
+  setProjectTopic(project: string, chatId: number, threadId: number, name: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO project_topics (project, chat_id, thread_id, name) VALUES (?, ?, ?, ?)
+         ON CONFLICT(project, chat_id) DO UPDATE SET thread_id = excluded.thread_id, name = excluded.name, card_message_id = NULL`,
+      )
+      .run(project, chatId, threadId, name)
+  }
+
+  /** The chat shown in a project topic; null = follow the most recently active one. */
+  setProjectSelection(project: string, chatId: number, sessionId: string | null): void {
+    this.db.prepare('UPDATE project_topics SET selected_session_id = ? WHERE project = ? AND chat_id = ?').run(sessionId, project, chatId)
+  }
+
+  setProjectCard(project: string, chatId: number, messageId: number | null): void {
+    this.db.prepare('UPDATE project_topics SET card_message_id = ? WHERE project = ? AND chat_id = ?').run(messageId, project, chatId)
+  }
+
+  findProjectByThread(chatId: number, threadId: number): string | null {
+    const row = this.db.prepare('SELECT project FROM project_topics WHERE chat_id = ? AND thread_id = ?').get(chatId, threadId) as Row | undefined
+    return row ? String(row.project) : null
+  }
+
+  listProjectTopics(): ProjectTopic[] {
+    return (this.db.prepare('SELECT * FROM project_topics').all() as Row[]).map(rowToProjectTopic)
+  }
+
+  removeProjectTopic(project: string, chatId: number): void {
+    this.db.prepare('DELETE FROM project_topics WHERE project = ? AND chat_id = ?').run(project, chatId)
+  }
+
+  /** Per-session topics from older versions (before topics were grouped by project). */
+  legacyTopics(): { sessionId: string; chatId: number; threadId: number }[] {
+    const rows = this.db.prepare('SELECT session_id, chat_id, thread_id FROM topics').all() as Row[]
+    return rows.map((r) => ({ sessionId: String(r.session_id), chatId: Number(r.chat_id), threadId: Number(r.thread_id) }))
+  }
+
+  // ---------- legacy Telegram topics (one per session and chat) ----------
 
   getTopic(sessionId: string, chatId: number): { threadId: number; name: string } | null {
     const row = this.db.prepare('SELECT thread_id, name FROM topics WHERE session_id = ? AND chat_id = ?').get(sessionId, chatId) as Row | undefined

@@ -47,6 +47,8 @@ export function buildHookConfig(o: HookInstallOptions): Record<string, unknown> 
       agentStop: [entry('agentStop', o.idleHoldSec + 60)],
       errorOccurred: [entry('errorOccurred', 10)],
       notification: [entry('notification', 10)],
+      subagentStart: [entry('subagentStart', 10)],
+      subagentStop: [entry('subagentStop', 10)],
     },
   }
 }

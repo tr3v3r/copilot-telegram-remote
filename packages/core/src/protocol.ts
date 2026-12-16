@@ -12,6 +12,8 @@ export const HOOK_EVENTS = [
   'agentStop',
   'errorOccurred',
   'notification',
+  'subagentStart',
+  'subagentStop',
 ] as const
 
 export type HookEvent = (typeof HOOK_EVENTS)[number]

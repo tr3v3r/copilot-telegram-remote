@@ -31,6 +31,10 @@ import {
   renderInteraction,
   renderLogs,
   renderSessionCard,
+  projectKeyboard,
+  renderProjectCard,
+  type ProjectCardItem,
+  type ProjectCardView,
   renderSessionList,
   sessionKeyboard,
   sessionTitle,
@@ -49,8 +53,12 @@ const KB_PRESENT = '💻 Present'
 const AGENT_SHORT: Record<AgentType, string> = { cli: 'CLI', vscode: 'VS Code', cloud: 'Cloud' }
 /** Topic icon colours allowed by createForumTopic. */
 const TOPIC_COLOR = { cli: 7322096, vscode: 13338331, cloud: 16766590 } as const satisfies Record<AgentType, number>
-/** Ended sessions get a status prefix in the topic name (each rename posts a service message, so live states are not mirrored). */
-const ENDED_PREFIX: Partial<Record<SessionStatus, string>> = { COMPLETED: '✅', FAILED: '❌', DISCONNECTED: '🔌' }
+const ENDED_STATUSES: ReadonlySet<SessionStatus> = new Set(['COMPLETED', 'FAILED', 'DISCONNECTED'])
+const PROJECT_CARD_DEBOUNCE_MS = 700
+
+/** Sessions are grouped into one topic per project (repository). */
+const projectKey = (s: Session): string => (s.repoName ?? 'other').toLowerCase()
+const isLive = (s: Session): boolean => !s.endedAt && !ENDED_STATUSES.has(s.status)
 
 type ReplyTarget =
   | { kind: 'answer'; interactionId: string; expires: number }
@@ -64,6 +72,12 @@ interface SendOptions {
 interface DashboardRef {
   id: number
   kind: 'widget' | 'text'
+}
+
+interface RemovableTopic {
+  chatId: number
+  threadId: number
+  remove: () => void
 }
 
 interface ReactionTarget {
@@ -101,6 +115,7 @@ export class TelegramService {
   private readonly sendQueues = new Map<number, Promise<unknown>>()
   private readonly replyTargets = new Map<string, ReplyTarget>()
   private readonly cardTimers = new Map<string, NodeJS.Timeout>()
+  private readonly projectCardTimers = new Map<string, { timer: NodeJS.Timeout; repost: boolean }>()
   private readonly progressAt = new Map<string, number>()
   private readonly draftAt = new Map<string, number>()
   private readonly noticeAt = new Map<string, number>()
@@ -140,6 +155,10 @@ export class TelegramService {
     this.registry.on('session', (s, prev) => this.onSession(s, prev))
     this.registry.on('interaction', (i) => this.onInteraction(i))
     this.registry.on('prompt', (p) => this.onPrompt(p))
+    this.registry.on('sessionRemoved', () => {
+      this.scheduleDashboard()
+      this.refreshAllProjectCards()
+    })
   }
 
   // ---------- lifecycle ----------
@@ -157,10 +176,12 @@ export class TelegramService {
       { command: 'logs', description: '<id> — recent activity' },
       { command: 'away', description: 'Route approvals/questions to Telegram' },
       { command: 'present', description: 'Handle prompts on the Mac' },
-      { command: 'cleanup', description: 'Delete topics of finished sessions' },
+      { command: 'cleanup', description: 'Delete topics of projects with no live sessions' },
       { command: 'help', description: 'Help' },
     ])
     this.log.info({ username: this.bot.botInfo.username, topics: this.topicsEnabled }, 'telegram bot initialised')
+    if (this.topicsEnabled) void this.removeLegacyTopics().catch((err) => this.log.warn({ err }, 'legacy topic cleanup failed'))
+    this.refreshAllProjectCards()
     void this.runPolling()
     this.healthTimer = setInterval(() => void this.checkConnection(), 120_000)
     for (const chatId of this.chats) if (!this.dashboardRef(chatId)) void this.sendDashboard(chatId)
@@ -172,6 +193,7 @@ export class TelegramService {
     if (this.healthTimer) clearInterval(this.healthTimer)
     if (this.dashboardTimer) clearTimeout(this.dashboardTimer)
     for (const t of this.cardTimers.values()) clearTimeout(t)
+    for (const t of this.projectCardTimers.values()) clearTimeout(t.timer)
     await this.bot.stop().catch(() => undefined)
   }
 
@@ -179,14 +201,14 @@ export class TelegramService {
     return this.bot.botInfo.username ?? ''
   }
 
-  /** Enables topic mode (one topic per session) and the topic sidebar on the bot, unless TELEGRAM_TOPICS=off. */
+  /** Enables topic mode (one topic per project) and the topic sidebar on the bot, unless TELEGRAM_TOPICS=off. */
   private async setupTopics(): Promise<void> {
     if (this.config.TELEGRAM_TOPICS === 'off') return
     const info = this.bot.botInfo as typeof this.bot.botInfo & { has_topics_enabled?: boolean; has_topic_sidebar?: boolean }
     try {
       if (!info.has_topics_enabled || !info.has_topic_sidebar) {
         await this.bot.api.setMySettings({ has_topics_enabled: true, has_topic_sidebar: true, allows_users_to_create_topics: false })
-        this.log.info('enabled topic mode for the bot (one topic per session)')
+        this.log.info('enabled topic mode for the bot (one topic per project)')
       }
       this.topicsEnabled = true
     } catch (err) {
@@ -267,29 +289,33 @@ export class TelegramService {
   }
 
   private topicName(s: Session): string {
-    const prefix = ENDED_PREFIX[s.status]
-    return truncate(`${prefix ? `${prefix} ` : ''}#${s.ref} ${s.repoName ?? 'session'} · ${AGENT_SHORT[s.agentType]}`, 128)
+    return truncate(s.repoName ?? 'Other sessions', 128)
   }
 
-  /** Returns the session's topic in this chat, creating it on first use. Undefined = send to the main chat. */
+  /** Returns the session's project topic in this chat, creating it on first use. Undefined = send to the main chat. */
   private async threadFor(s: Session, chatId: number, create = true): Promise<number | undefined> {
     if (!this.topicsEnabled) return undefined
-    const existing = this.registry.getTopic(s.id, chatId)
+    const project = projectKey(s)
+    const existing = this.registry.getProjectTopic(project, chatId)
     if (existing) return existing.threadId
     if (!create) return undefined
-    const key = `${s.id}:${chatId}`
+    const key = `${project}:${chatId}`
     let pending = this.topicCreation.get(key)
     if (!pending) {
       pending = this.enqueue(chatId, async () => {
         const name = this.topicName(s)
         const topic = await this.bot.api.createForumTopic(chatId, name, { icon_color: TOPIC_COLOR[s.agentType] })
-        this.registry.setTopic(s.id, chatId, topic.message_thread_id, name)
+        this.registry.setProjectTopic(project, chatId, topic.message_thread_id, name)
         this.scheduleDashboard()
         return topic.message_thread_id
       }).finally(() => this.topicCreation.delete(key))
       this.topicCreation.set(key, pending)
     }
     return pending
+  }
+
+  private projectThread(s: Session, chatId: number): number | null {
+    return this.topicsEnabled ? (this.registry.getProjectTopic(projectKey(s), chatId)?.threadId ?? null) : null
   }
 
   private isThreadGone(err: unknown): boolean {
@@ -319,7 +345,7 @@ export class TelegramService {
         }
       })
       if (!threadGone) return msg?.message_id
-      this.registry.removeTopic(s.id, chatId)
+      this.registry.removeProjectTopic(projectKey(s), chatId)
     }
     return undefined
   }
@@ -360,16 +386,33 @@ export class TelegramService {
     }
   }
 
-  private async updateCard(sessionId: string, forceNew = false): Promise<void> {
+  /** Refreshes session cards the user asked for explicitly (🔄 Card) and the session's project card. */
+  private async updateCard(sessionId: string): Promise<void> {
     const s = this.registry.getSession(sessionId)
     if (!s) return
-    const { text, kb } = this.cardParts(s)
+    this.scheduleProjectCard(s)
     const existing = this.registry.getCardMessages(s.id)
+    if (!Object.keys(existing).length) return
+    const { text, kb } = this.cardParts(s)
     for (const chatId of this.chats) {
-      const mid = forceNew ? undefined : existing[String(chatId)]
-      const newId = await this.editOrSend(chatId, mid, text, kb, s, true)
-      if (newId && newId !== mid) this.registry.setCardMessage(s.id, chatId, newId)
+      const mid = existing[String(chatId)]
+      if (!mid) continue
+      if ((await this.editMessage(chatId, mid, text, kb)) === false) this.registry.setCardMessage(s.id, chatId, null)
     }
+  }
+
+  /** Edits a message in place; false = the message is gone. */
+  private editMessage(chatId: number, messageId: number, text: string, kb?: InlineKeyboard): Promise<boolean | undefined> {
+    return this.enqueue(chatId, async () => {
+      try {
+        await this.bot.api.editMessageText(chatId, messageId, truncate(text, MAX_TEXT), { parse_mode: 'HTML', reply_markup: kb, link_preview_options: { is_disabled: true } })
+        return true
+      } catch (err) {
+        if (err instanceof GrammyError && /not modified/.test(err.description)) return true
+        if (err instanceof GrammyError && /not found|can't be edited/.test(err.description)) return false
+        throw err
+      }
+    })
   }
 
   private scheduleCard(sessionId: string, delayMs: number): void {
@@ -383,14 +426,138 @@ export class TelegramService {
     )
   }
 
-  private async syncTopicName(s: Session): Promise<void> {
+  // ---------- project card (one message per project topic showing one chat at a time) ----------
+
+  private projectSessions(project: string): Session[] {
+    return this.registry
+      .listSessions({ activeOnly: true, limit: 200 })
+      .filter((x) => isLive(x) && projectKey(x) === project)
+      .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+  }
+
+  private cardItem(x: Session): ProjectCardItem {
+    const p = x.pendingInteractionId ? this.registry.getInteraction(x.pendingInteractionId) : null
+    return {
+      session: x,
+      pending: p?.state === 'pending' ? p : null,
+      caps: this.controller.capabilities(x),
+      queued: this.registry.queuedPrompts(x.id).length,
+      subagents: this.registry.runningSubagents(x.id).map((a) => a.name),
+    }
+  }
+
+  /**
+   * The chat a project topic is about: the one the user picked, else (with preferPending) one waiting for an answer,
+   * else the most recently active one.
+   */
+  private shownSession(project: string, chatId: number, sessions = this.projectSessions(project), preferPending = false): { session: Session | null; picked: boolean } {
+    const waiting = () =>
+      sessions.find((x) => {
+        const i = x.pendingInteractionId ? this.registry.getInteraction(x.pendingInteractionId) : null
+        return i?.state === 'pending'
+      })
+    if (preferPending) {
+      const w = waiting()
+      if (w) return { session: w, picked: false }
+    }
+    const selected = this.registry.getProjectTopic(project, chatId)?.selectedSessionId
+    const picked = selected ? sessions.find((x) => x.id === selected) : undefined
+    if (picked) return { session: picked, picked: true }
+    return { session: sessions[0] ?? null, picked: false }
+  }
+
+  private isShown(s: Session, chatId: number): boolean {
+    return !this.topicsEnabled || this.shownSession(projectKey(s), chatId).session?.id === s.id
+  }
+
+  private projectView(project: string, chatId: number, name: string, picker = false): ProjectCardView {
+    const sessions = this.projectSessions(project)
+    const { session, picked } = this.shownSession(project, chatId, sessions)
+    return {
+      name,
+      shown: session ? this.cardItem(session) : null,
+      picked,
+      others: sessions.filter((x) => x.id !== session?.id).map((x) => this.cardItem(x)),
+      picker,
+    }
+  }
+
+  /** Debounced; repost = send the card again at the bottom of the topic (e.g. a new chat started). */
+  private scheduleProjectCard(s: Session, repost = false): void {
     if (!this.topicsEnabled) return
-    const name = this.topicName(s)
-    for (const chatId of this.chats) {
-      const topic = this.registry.getTopic(s.id, chatId)
-      if (!topic || topic.name === name) continue
-      const done = await this.enqueue(chatId, () => this.bot.api.editForumTopic(chatId, topic.threadId, { name }))
-      if (done) this.registry.setTopic(s.id, chatId, topic.threadId, name)
+    const project = projectKey(s)
+    const pending = this.projectCardTimers.get(project)
+    if (pending) {
+      pending.repost ||= repost
+      return
+    }
+    const entry = {
+      repost,
+      timer: setTimeout(() => {
+        this.projectCardTimers.delete(project)
+        void this.updateProjectCard(project, s, entry.repost).catch((err) => this.log.error({ err }, 'project card update failed'))
+      }, PROJECT_CARD_DEBOUNCE_MS),
+    }
+    this.projectCardTimers.set(project, entry)
+  }
+
+  private refreshAllProjectCards(): void {
+    const seen = new Set<string>()
+    for (const s of this.registry.listSessions({ limit: 200 })) {
+      const key = projectKey(s)
+      if (seen.has(key) || !this.chats.some((c) => this.registry.getProjectTopic(key, c))) continue
+      seen.add(key)
+      this.scheduleProjectCard(s)
+    }
+  }
+
+  private async updateProjectCard(project: string, sample: Session, repost: boolean, onlyChat?: number, picker = false): Promise<void> {
+    const name = sample.repoName ?? 'Other sessions'
+    for (const chatId of onlyChat === undefined ? this.chats : [onlyChat]) {
+      const view = this.projectView(project, chatId, name, picker)
+      const live = Boolean(view.shown)
+      let topic = this.registry.getProjectTopic(project, chatId)
+      // Only create a topic for a project that has something to show.
+      if (!topic && (!repost || !live)) continue
+      if (!topic) {
+        await this.threadFor(sample, chatId)
+        topic = this.registry.getProjectTopic(project, chatId)
+        if (!topic) continue
+      }
+      const text = renderProjectCard(view, this.controller.getRemoteMode())
+      const kb = projectKeyboard(view)
+      const old = topic.cardMessageId
+      if (old && !repost && (await this.editMessage(chatId, old, text, kb)) !== false) continue
+      if (!live && !old) continue
+      const mid = await this.sendToSession(sample, chatId, text, { kb, silent: true })
+      if (!mid) continue
+      this.registry.setProjectCard(project, chatId, mid)
+      if (old && old !== mid) await this.enqueue(chatId, () => this.bot.api.deleteMessage(chatId, old).catch(() => false))
+    }
+  }
+
+  /** Project card buttons: P:l = open the chat picker, P:s = show a chat, P:f = follow the latest chat, P:c = close, P:r = refresh. */
+  private async onProjectCardAction(chatId: number, action: string, s: Session, fromCard: boolean): Promise<string | undefined> {
+    const project = projectKey(s)
+    if (!this.registry.getProjectTopic(project, chatId)) return 'This project has no topic yet'
+    switch (action) {
+      case 'l':
+        await this.updateProjectCard(project, s, false, chatId, true)
+        return undefined
+      case 's': {
+        const latest = this.shownSession(project, chatId, this.projectSessions(project)).session
+        const follow = !isLive(s) || (latest?.id === s.id && !this.registry.getProjectTopic(project, chatId)?.selectedSessionId)
+        this.registry.setProjectSelection(project, chatId, follow ? null : s.id)
+        await this.updateProjectCard(project, s, !fromCard, chatId)
+        return isLive(s) ? `Showing #${s.ref}` : `#${s.ref} has ended`
+      }
+      case 'f':
+        this.registry.setProjectSelection(project, chatId, null)
+        await this.updateProjectCard(project, s, false, chatId)
+        return 'Following the latest chat'
+      default:
+        await this.updateProjectCard(project, s, false, chatId)
+        return undefined
     }
   }
 
@@ -409,7 +576,7 @@ export class TelegramService {
   private quickReplyKeyboard(s: Session): InlineKeyboard {
     const kb = new InlineKeyboard()
     this.config.QUICK_REPLIES.forEach((q, n) => kb.text(`▶️ ${truncate(q, 30)}`, `s:q:${s.ref}:${n}`).row())
-    return kb.text('➕ Send instruction', `s:p:${s.ref}`).text('🔄 Card', `s:r:${s.ref}`)
+    return kb.text('➕ Send instruction', `s:p:${s.ref}`).text('📌 Show this chat', `P:s:${s.ref}`)
   }
 
   // ---------- live progress (drafts) ----------
@@ -445,12 +612,11 @@ export class TelegramService {
   private onSession(s: Session, prev: SessionStatus | null): void {
     this.scheduleDashboard()
     if (prev === null) {
-      if (this.shouldNotify()) void this.updateCard(s.id, true)
+      this.scheduleProjectCard(s, this.shouldNotify())
       return
     }
     if (prev !== s.status) {
       this.scheduleCard(s.id, 700)
-      void this.syncTopicName(s)
       setTimeout(() => void this.lifecycleNotice(s.id, prev), 1200)
       return
     }
@@ -475,8 +641,10 @@ export class TelegramService {
     if (!s || s.status === prev || !this.shouldNotify()) return
     if (!this.dedupe(`${s.id}:${s.status}`)) return
     const duration = formatDuration((s.endedAt ?? Date.now()) - s.startedAt)
-    const cardBtn = new InlineKeyboard().text('🔄 Session card', `s:r:${s.ref}`)
+    const cardBtn = new InlineKeyboard().text('📌 Show this chat', `P:s:${s.ref}`)
     const away = this.controller.getRemoteMode() === 'away'
+    // Chats hidden behind the project card's chat picker don't post routine notices.
+    if ((s.status === 'COMPLETED' || s.status === 'STOPPED') && !this.chats.some((c) => this.isShown(s, c))) return
     switch (s.status) {
       case 'COMPLETED':
         await this.broadcastSession(s, `✅ <b>Session completed</b> · ${sessionTitle(s)}\nDuration ${duration}${s.lastResponse ? `\n\n${e(truncate(s.lastResponse, 1200))}` : ''}`, { kb: cardBtn, silent: true })
@@ -508,7 +676,7 @@ export class TelegramService {
         await this.broadcastSession(
           s,
           `🔐 <b>Waiting for approval on the Mac</b> · ${sessionTitle(s)}${typeof s.meta.localPrompt === 'string' ? `\n${e(truncate(s.meta.localPrompt, 800))}` : ''}${away ? '' : '\n\n<i>Switch to away mode to approve future requests from here.</i>'}`,
-          { kb: new InlineKeyboard().text('🏃 Switch to away mode', 'm:a').text('🔄 Card', `s:r:${s.ref}`), silent: !away },
+          { kb: new InlineKeyboard().text('🏃 Switch to away mode', 'm:a').text('📌 Show this chat', `P:s:${s.ref}`), silent: !away },
         )
         break
       default:
@@ -577,17 +745,29 @@ export class TelegramService {
     }
   }
 
+  /** One dashboard row per project: the chat that needs you, else the one shown in its topic, else the latest. */
   private dashboardItems(chatId: number): DashboardSession[] {
-    return this.registry.listSessions({ activeOnly: true, limit: 50 }).map((session) => ({
-      session,
-      pending: session.pendingInteractionId ? this.registry.getInteraction(session.pendingInteractionId) : null,
-      threadId: this.registry.getTopic(session.id, chatId)?.threadId ?? null,
-    }))
+    const byProject = new Map<string, Session[]>()
+    for (const x of this.registry.listSessions({ activeOnly: true, limit: 200 })) {
+      if (!isLive(x) && this.topicsEnabled) continue
+      const key = this.topicsEnabled ? projectKey(x) : x.id
+      byProject.set(key, [...(byProject.get(key) ?? []), x])
+    }
+    return [...byProject.entries()].map(([key, list]) => {
+      const sorted = list.sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+      const session = this.topicsEnabled ? (this.shownSession(key, chatId, sorted, true).session ?? sorted[0]!) : sorted[0]!
+      return {
+        session,
+        pending: session.pendingInteractionId ? this.registry.getInteraction(session.pendingInteractionId) : null,
+        threadId: this.projectThread(session, chatId),
+        others: sorted.length - 1,
+      }
+    })
   }
 
   private dashboardState(chatId: number): string {
     const message = this.dashboardMessage && this.dashboardMessage.until > Date.now() ? this.dashboardMessage.text : undefined
-    const ended = this.registry.endedTopics().filter((t) => t.chatId === chatId).length
+    const ended = this.cleanableTopics().filter((t) => t.chatId === chatId).length
     return JSON.stringify(buildDashboardState(this.dashboardItems(chatId), this.controller.getRemoteMode(), ended, message))
   }
 
@@ -603,7 +783,7 @@ export class TelegramService {
           return await this.bot.api.sendWidget(chatId, dashboardWidgetHtml(this.botUsername), {
             chat_data: state,
             allow_queries: true,
-            caption: this.topicsEnabled ? 'Tap a session to open its topic' : 'Copilot Remote dashboard',
+            caption: this.topicsEnabled ? 'Tap a session to open its project topic' : 'Copilot Remote dashboard',
             disable_notification: true,
           })
         } catch (err) {
@@ -723,14 +903,30 @@ export class TelegramService {
       }
       case 'c': {
         const n = await this.cleanupTopics()
-        return this.setDashboardMessage(`🧹 Removed ${n} finished topic(s)`)
+        return this.setDashboardMessage(`🧹 Removed ${n} idle topic(s)`)
       }
     }
   }
 
-  private async cleanupTopics(): Promise<number> {
+  /** Project topics with no live session, plus any per-session topics left over from older versions. */
+  private cleanableTopics(): RemovableTopic[] {
+    const live = new Set(this.registry.listSessions({ activeOnly: true, limit: 500 }).filter(isLive).map(projectKey))
+    return [
+      ...this.registry
+        .listProjectTopics()
+        .filter((t) => !live.has(t.project))
+        .map((t) => ({ chatId: t.chatId, threadId: t.threadId, remove: () => this.registry.removeProjectTopic(t.project, t.chatId) })),
+      ...this.legacyTopics(),
+    ]
+  }
+
+  private legacyTopics(): RemovableTopic[] {
+    return this.registry.legacyTopics().map((t) => ({ chatId: t.chatId, threadId: t.threadId, remove: () => this.registry.removeTopic(t.sessionId, t.chatId) }))
+  }
+
+  private async deleteTopics(topics: RemovableTopic[]): Promise<number> {
     let removed = 0
-    for (const t of this.registry.endedTopics()) {
+    for (const t of topics) {
       if (!this.chats.includes(t.chatId)) continue
       const ok = await this.enqueue(t.chatId, async () => {
         try {
@@ -741,12 +937,30 @@ export class TelegramService {
         }
       })
       if (ok) {
-        this.registry.removeTopic(t.sessionId, t.chatId)
+        t.remove()
         removed++
       }
     }
     this.scheduleDashboard()
     return removed
+  }
+
+  private cleanupTopics(): Promise<number> {
+    return this.deleteTopics(this.cleanableTopics())
+  }
+
+  /** Older versions created one topic per session; replace them with one topic per project. */
+  private async removeLegacyTopics(): Promise<void> {
+    const legacy = this.legacyTopics()
+    if (!legacy.length) return
+    const n = await this.deleteTopics(legacy)
+    this.log.info({ removed: n }, 'removed per-session topics (sessions are now grouped by project)')
+    const seen = new Set<string>()
+    for (const s of this.registry.listSessions({ activeOnly: true, limit: 200 }).filter(isLive)) {
+      if (seen.has(projectKey(s))) continue
+      seen.add(projectKey(s))
+      this.scheduleProjectCard(s, true)
+    }
   }
 
   // ---------- incoming ----------
@@ -771,10 +985,26 @@ export class TelegramService {
     })
   }
 
+  /**
+   * The session a message in a project topic is meant for: the session of the bot message it replies to (#ref),
+   * else the chat shown on the project card (picked, or the most recently active one).
+   */
   private topicSession(ctx: Context): Session | null {
     const msg = ctx.msg
     if (!this.topicsEnabled || !msg?.is_topic_message || !msg.message_thread_id || !ctx.chat) return null
-    return this.registry.findSessionByTopic(ctx.chat.id, msg.message_thread_id)
+    const project = this.registry.findProjectByThread(ctx.chat.id, msg.message_thread_id)
+    if (!project) return this.registry.findSessionByTopic(ctx.chat.id, msg.message_thread_id)
+    const quoted = msg.reply_to_message
+    const quotedText = quoted?.from?.id === this.bot.botInfo.id ? (quoted.text ?? quoted.caption ?? '') : ''
+    // The project card lists every session, so a reply to it doesn't pick one.
+    const ref = quotedText.startsWith('📁') ? undefined : quotedText.match(/#(\d+)\b/)?.[1]
+    if (ref) {
+      const s = this.registry.findSession(ref)
+      if (s && projectKey(s) === project) return s
+    }
+    return (
+      this.shownSession(project, ctx.chat.id).session ?? this.registry.listSessions({ limit: 200 }).find((x) => projectKey(x) === project) ?? null
+    )
   }
 
   private parseArgs(ctx: Context): { token: string | null; text: string } {
@@ -830,7 +1060,9 @@ export class TelegramService {
     bot.command('start', async (ctx) => {
       await ctx.reply(
         `👋 <b>Copilot Remote</b> is connected to your Mac.\n\n${renderHealth(this.controller.health())}\n\n${
-          this.topicsEnabled ? 'Each Copilot session gets its own topic — type in it to talk to that session.' : 'Use /sessions to see running agents.'
+          this.topicsEnabled
+            ? 'Each project gets its own topic with one card listing its sessions. Type in it to talk to the latest session, or reply to a #N message to pick one.'
+            : 'Use /sessions to see running agents.'
         } /help lists all commands.`,
         { parse_mode: 'HTML', reply_markup: this.replyKeyboard() },
       )
@@ -844,7 +1076,7 @@ export class TelegramService {
     bot.command('cleanup', async (ctx) => {
       if (!this.topicsEnabled) return void ctx.reply('Topics are off; nothing to clean up.')
       const n = await this.cleanupTopics()
-      await ctx.reply(`🧹 Removed ${n} topic(s) of finished sessions.`, { disable_notification: true })
+      await ctx.reply(`🧹 Removed ${n} topic(s) of projects with no live sessions.`, { disable_notification: true })
     })
     bot.command('sessions', async (ctx) => {
       const chatId = ctx.chat.id
@@ -852,7 +1084,7 @@ export class TelegramService {
       const kb = new InlineKeyboard()
       sessions.slice(0, 12).forEach((s, n) => {
         const label = `#${s.ref} ${truncate(s.repoName ?? '?', 18)}`
-        const thread = this.registry.getTopic(s.id, chatId)?.threadId
+        const thread = this.projectThread(s, chatId)
         if (thread) kb.url(label, `https://t.me/${this.botUsername}/${thread}`)
         else kb.text(label, `s:r:${s.ref}`)
         if (n % 2 === 1) kb.row()
@@ -933,7 +1165,7 @@ export class TelegramService {
 
   private async askForText(chatId: number, target: ReplyTarget, label: string, s?: Session): Promise<void> {
     const thread = s ? await this.threadFor(s, chatId) : undefined
-    const hint = thread ? 'Reply to this message, or just type in this topic.' : 'Reply to this message with your text.'
+    const hint = 'Reply to this message with your text.'
     const msg = await this.enqueue(chatId, () =>
       this.bot.api.sendMessage(chatId, `✍️ <b>${label}</b>\n<i>${hint}</i>`, {
         parse_mode: 'HTML',
@@ -965,6 +1197,12 @@ export class TelegramService {
           await ctx.editMessageReplyMarkup({ reply_markup: this.modeKeyboard(mode) }).catch(() => undefined)
         }
         return
+      }
+      if (scope === 'P' && action && id) {
+        const s = this.registry.findSession(id)
+        if (!s) return void answer('Chat not found')
+        const fromCard = ctx.callbackQuery.message?.message_id === this.registry.getProjectTopic(projectKey(s), chatId)?.cardMessageId
+        return void answer(await this.onProjectCardAction(chatId, action, s, fromCard))
       }
       if (scope === 'D') {
         await answer()
@@ -1119,7 +1357,7 @@ export class TelegramService {
         return this.acknowledge(ctx, ack, await this.replyToSession(s, text))
       }
       const hint = this.topicsEnabled
-        ? 'To talk to an agent, type in its session topic (see the sidebar or 📊 Dashboard), or reply to a bot message that asks for text.'
+        ? 'To talk to an agent, type in its project topic (see the sidebar or 📊 Dashboard), or reply to a bot message that asks for text.'
         : 'To send text to an agent, reply to a bot message that asks for text, or use /reply &lt;id&gt; &lt;message&gt;.'
       // The topic may belong to a session that was cleaned up; fall back to the main chat.
       await ctx.reply(hint, { parse_mode: 'HTML' }).catch(() => ctx.reply(hint, { parse_mode: 'HTML', message_thread_id: undefined }))

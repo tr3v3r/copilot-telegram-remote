@@ -103,6 +103,14 @@ export class HookHandler {
     const sessionId = s(p.sessionId) ?? s(p.session_id)
     if (!sessionId) return { output: {} }
     this.log.debug({ event: req.event, sessionId, surface: req.surface }, 'hook event')
+
+    // Subagents fire hooks under their own ID; their first events name the parent chat, later tool events don't.
+    if (req.event === 'subagentStart' || req.event === 'subagentStop') return this.onSubagentLifecycle(sessionId, req)
+    const declaredParent = s(p.parentAgentId) ?? s(p.parent_agent_id)
+    if (declaredParent && declaredParent !== sessionId) this.registry.setAlias(sessionId, declaredParent, s(p.agentName) ?? s(p.agentType) ?? s(p.agent_type))
+    const parentId = this.registry.aliasParent(sessionId)
+    if (parentId) return this.onSubagentEvent(this.ensure(parentId, req), sessionId, req, signal)
+
     const session = this.ensure(sessionId, req)
 
     switch (req.event) {
@@ -420,6 +428,61 @@ export class HookHandler {
       this.registry.touch(session.id, { status: 'WAITING_FOR_INPUT', meta: { localQuestion: truncate(message, 1000) } })
     }
     return { output: {} }
+  }
+
+  // ---------- subagents (shown as part of their parent chat) ----------
+
+  private onSubagentLifecycle(parentId: string, req: HookRequest): HookResponse {
+    const p = req.payload
+    const agentId = s(p.agentId) ?? s(p.agent_id)
+    if (!agentId || agentId === parentId) return { output: {} }
+    const parent = this.ensure(this.registry.aliasParent(parentId) ?? parentId, req)
+    const name = s(p.agentName) ?? s(p.agentType) ?? 'subagent'
+    if (req.event === 'subagentStart') {
+      if (this.registry.setAlias(agentId, parent.id, name)) this.registry.addActivity(parent.id, 'subagent', `🤖 Subagent ${name} started`)
+    } else {
+      this.registry.setAlias(agentId, parent.id, name)
+      this.registry.endAlias(agentId)
+      this.registry.addActivity(parent.id, 'subagent', `🤖 Subagent ${name} finished${s(p.stopReason) ? ` (${s(p.stopReason)})` : ''}`)
+    }
+    // Notify listeners so the subagent count on the chat's card updates.
+    this.registry.updateSession(parent.id, { lastActivityAt: Date.now() }, { silent: false })
+    return { output: {} }
+  }
+
+  /**
+   * A subagent's own hook event. Approvals and questions are raised on the parent chat; tool events only add activity.
+   * Never hold or block a subagent's stop, and never hand it the chat's queued instructions.
+   */
+  private async onSubagentEvent(parent: Session, agentId: string, req: HookRequest, signal: AbortSignal): Promise<HookResponse> {
+    const p = req.payload
+    const label = `🤖 ${this.registry.aliasName(agentId) ?? 'subagent'}`
+    switch (req.event) {
+      case 'permissionRequest':
+        return this.onPermission(parent, p, signal)
+      case 'preToolUse':
+        return this.onPreToolUse(parent, p, signal)
+      case 'postToolUse':
+      case 'postToolUseFailure': {
+        const failed = req.event === 'postToolUseFailure'
+        this.registry.addActivity(parent.id, 'tool', `${label}: ${failed ? '✗' : '✓'} ${s(p.toolName) ?? s(p.tool_name) ?? 'tool'}`)
+        this.registry.touch(parent.id)
+        return parent.stopRequested ? { output: { additionalContext: STOP_CONTEXT } } : { output: {} }
+      }
+      case 'userPromptSubmitted':
+        this.registry.addActivity(parent.id, 'subagent', `${label} task: ${truncate(s(p.prompt) ?? '', 200)}`)
+        return { output: {} }
+      case 'agentStop':
+        this.registry.endAlias(agentId)
+        this.registry.addActivity(parent.id, 'subagent', `${label} finished`)
+        this.registry.updateSession(parent.id, { lastActivityAt: Date.now() }, { silent: false })
+        return { output: {} }
+      case 'errorOccurred':
+        this.registry.addActivity(parent.id, 'error', `${label}: ${truncate(s(obj(p.error).message) ?? s(p.error) ?? 'error', 300)}`)
+        return { output: {} }
+      default:
+        return { output: {} }
+    }
   }
 
   // ---------- helpers ----------

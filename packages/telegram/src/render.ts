@@ -81,6 +81,91 @@ export function sessionKeyboard(s: Session, caps: AdapterCapabilities, pending: 
   return kb
 }
 
+export interface ProjectCardItem {
+  session: Session
+  pending: Interaction | null
+  caps: AdapterCapabilities
+  queued: number
+  subagents: (string | null)[]
+}
+
+export interface ProjectCardView {
+  name: string
+  /** The chat shown in detail: picked by the user, or the most recently active one. */
+  shown: ProjectCardItem | null
+  picked: boolean
+  /** The project's other live chats (hidden behind the chat picker). */
+  others: ProjectCardItem[]
+  /** Show the chat picker instead of the shown chat's buttons. */
+  picker: boolean
+}
+
+const PENDING_LABEL = { permission: '🔐 Approval needed', question: '❓ Question', idle: '💬 Waiting for you' } as const
+const PICKER_MAX = 12
+
+const chatState = ({ session: s, pending }: ProjectCardItem): string => (pending ? `<b>${PENDING_LABEL[pending.kind]}</b>` : STATUS_LABEL[s.status])
+
+/** One message per project topic: the shown chat in detail, other chats only as a count (or a short "needs you" note). */
+export function renderProjectCard(v: ProjectCardView, mode: RemoteMode): string {
+  const total = (v.shown ? 1 : 0) + v.others.length
+  const lines = [`📁 <b>${e(v.name)}</b> · ${total ? `${total} live chat${total === 1 ? '' : 's'}` : 'no live chats'}`]
+  const x = v.shown
+  if (x) {
+    const s = x.session
+    lines.push('', `<b>#${s.ref}</b> ${AGENT_LABEL[s.agentType]} · ${chatState(x)}${v.picked ? ' · 📌 picked' : ''}`)
+    if (s.currentTask) lines.push(`Task: <i>${e(truncate(s.currentTask, 300))}</i>`)
+    lines.push(`Started ${formatTime(s.startedAt)} · ${formatDuration((s.endedAt ?? Date.now()) - s.startedAt)} · last activity ${formatTime(s.lastActivityAt)}`)
+    if (x.subagents.length) {
+      const names = x.subagents.map((n) => e(n ?? 'subagent'))
+      lines.push(`🤖 ${names.length} subagent${names.length === 1 ? '' : 's'} running: ${truncate(names.join(', '), 200)}`)
+    }
+    if (x.pending) lines.push(`Pending: <b>${e(truncate(x.pending.title, 200))}</b>`)
+    else if (s.status === 'WAITING_FOR_APPROVAL' && typeof s.meta.localPrompt === 'string') {
+      lines.push(`Pending on the Mac: <i>${e(truncate(s.meta.localPrompt, 300))}</i>${mode === 'present' ? ' (remote approval needs /away)' : ''}`)
+    } else if (s.status === 'WAITING_FOR_INPUT' && typeof s.meta.localQuestion === 'string') {
+      lines.push(`Question on the Mac: <i>${e(truncate(s.meta.localQuestion, 300))}</i>`)
+    }
+    if (x.queued) lines.push(`📨 ${x.queued} instruction(s) queued`)
+    if (s.errorDetails) lines.push(`⚠️ <i>${e(truncate(s.errorDetails, 300))}</i>`)
+    if (s.lastResponse) lines.push(`\n<b>Last response:</b>\n${e(truncate(s.lastResponse, 900))}`)
+  }
+  const needsYou = v.others.filter((o) => o.pending)
+  if (needsYou.length) lines.push('', ...needsYou.map((o) => `⚠️ <b>#${o.session.ref}</b> ${PENDING_LABEL[o.pending!.kind]}`))
+  if (v.others.length && !v.picker) lines.push('', `<i>+${v.others.length} other chat${v.others.length === 1 ? '' : 's'} hidden · 💬 Chats to switch</i>`)
+  if (v.picker) lines.push('', '<i>Pick a chat to show here (typing in this topic then goes to it):</i>')
+  return lines.join('\n')
+}
+
+export function projectKeyboard(v: ProjectCardView): InlineKeyboard | undefined {
+  const x = v.shown
+  if (!x) return undefined
+  const ref = x.session.ref
+  const kb = new InlineKeyboard()
+  if (v.picker) {
+    for (const o of [x, ...v.others].sort((a, b) => b.session.lastActivityAt - a.session.lastActivityAt).slice(0, PICKER_MAX)) {
+      const s = o.session
+      const icon = o.pending ? '⚠️' : STATUS_LABEL[s.status].split(' ')[0]
+      kb.text(`${s.ref === ref ? '• ' : ''}${icon} #${s.ref} ${truncate(s.currentTask ?? '', 36)}`, `P:s:${s.ref}`).row()
+    }
+    if (v.picked) kb.text('↩ Follow latest', `P:f:${ref}`)
+    return kb.text('✖ Close', `P:c:${ref}`)
+  }
+  const p = x.pending
+  if (p?.kind === 'permission') {
+    if (!p.localOnly) kb.text('✅ Approve', `i:a:${p.id}`)
+    kb.text('❌ Deny', `i:d:${p.id}`).row()
+  } else if (p) {
+    kb.text('💬 Reply', `i:r:${p.id}`).row()
+  }
+  if (x.caps.prompt !== 'unsupported') kb.text('➕ Instruction', `s:p:${ref}`)
+  if (x.caps.stop !== 'unsupported') kb.text('⏹ Stop', `s:x:${ref}`)
+  kb.text('📜 Logs', `s:l:${ref}`).row()
+  if (v.others.length) kb.text(`💬 Chats (${v.others.length + 1})`, `P:l:${ref}`)
+  if (v.picked) kb.text('↩ Follow latest', `P:f:${ref}`)
+  kb.text('🔄', `P:r:${ref}`)
+  return kb
+}
+
 export function renderInteraction(i: Interaction, s: Session): string {
   const head =
     i.kind === 'permission'
@@ -164,7 +249,7 @@ export function interactionKeyboard(i: Interaction, s: Session, confirmDanger = 
     quickReplies.forEach((q, n) => kb.text(`▶️ ${truncate(q, 30)}`, `i:q:${i.id}:${n}`).row())
     kb.text('✍️ Send next instruction', `i:r:${i.id}`).row().text('🏁 Release (finish turn)', `i:m:${i.id}`)
   }
-  if (s.status !== 'DISCONNECTED') kb.row().text('🔄 Session card', `s:r:${s.ref}`)
+  if (s.status !== 'DISCONNECTED') kb.row().text('📌 Show this chat', `P:s:${s.ref}`)
   return kb
 }
 
@@ -201,7 +286,7 @@ export function renderHealth(h: HealthSnapshot): string {
 
 export const HELP_TEXT = `<b>Copilot Remote — commands</b>
 
-<b>Topics:</b> every session gets its own topic (see the sidebar). Just type in a session's topic to answer it or send instructions; commands inside a topic default to that session. 👀 = queued, 👍 = delivered.
+<b>Topics:</b> every project gets one topic (see the sidebar). Its card shows the latest active chat (subagents count as part of their chat); 💬 Chats switches to another one. Just type in the topic to talk to the shown chat; reply to a #N message to pick a chat. Commands inside a topic default to that session. 👀 = queued, 👍 = delivered.
 
 /dashboard — live dashboard (pinned)
 /sessions — list active sessions
@@ -212,7 +297,7 @@ export const HELP_TEXT = `<b>Copilot Remote — commands</b>
 /logs &lt;id&gt; — recent activity
 /away — route approvals/questions to Telegram
 /present — handle prompts on the Mac (Telegram only monitors)
-/cleanup — delete topics of finished sessions
+/cleanup — delete topics of projects with no live sessions
 /vscode_chat &lt;id&gt; &lt;message&gt; — 🧪 type into VS Code's active chat panel (may not be the same session)
 /help — this help
 
