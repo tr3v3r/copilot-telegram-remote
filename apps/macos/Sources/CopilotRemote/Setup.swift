@@ -169,17 +169,11 @@ final class SetupModel: ObservableObject {
 struct SetupView: View {
   @ObservedObject var model: SetupModel
   @ObservedObject var app = AppModel.shared
+  @State private var manualOpen = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      HStack(spacing: 12) {
-        Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
-        VStack(alignment: .leading) {
-          Text("Copilot Remote").font(.title2.bold())
-          Text("Control your Copilot agents from Telegram").foregroundStyle(.secondary)
-        }
-      }
-      Divider()
+    VStack(spacing: 18) {
+      header
       Group {
         switch model.step {
         case .moveToApplications: moveView
@@ -189,134 +183,225 @@ struct SetupView: View {
         case .done: doneView
         }
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      if let error = model.error {
-        Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).textSelection(.enabled)
-      }
-      Spacer(minLength: 0)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
-    .padding(24)
-    .frame(width: 500, height: 440)
+    .padding(.horizontal, 24)
+    .padding(.top, 30)
+    .padding(.bottom, 22)
+    .frame(width: 500, height: 560)
+    .background(Color(nsColor: PopoverBackgroundView.color))
+  }
+
+  private var header: some View {
+    VStack(spacing: 6) {
+      Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
+      Text("Copilot Remote").font(.system(size: 20, weight: .semibold))
+      Text("Control your Copilot agents from Telegram").font(.system(size: 13)).foregroundStyle(.secondary)
+    }
+    .frame(maxWidth: .infinity)
+  }
+
+  /// A step: section label, card, error, and the action buttons pinned to the bottom of the window.
+  private func stepPage<Content: View, Actions: View>(_ title: String, @ViewBuilder content: () -> Content, @ViewBuilder actions: () -> Actions) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      SectionLabel(title)
+      Card {
+        content()
+        if let error = model.error {
+          Label(error, systemImage: "exclamationmark.triangle.fill")
+            .font(.system(size: 12)).foregroundStyle(.red)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+        }
+      }
+      Spacer(minLength: 12)
+      HStack(spacing: 10) { actions() }
+    }
   }
 
   private var moveView: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("Move the app to Applications first").font(.headline)
+    stepPage("Move to Applications") {
       Text("macOS is running Copilot Remote from a temporary location. Drag it into your Applications folder, then open it again.")
-      Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut(.defaultAction)
+        .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+    } actions: {
+      PrimaryButton("Quit") { NSApp.terminate(nil) }
     }
   }
 
   private var tokenView: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("1. Paste your Telegram bot token").font(.headline)
+    stepPage("Step 1 of 3 · Bot token") {
       Text("In Telegram, open **@BotFather**, send `/newbot`, pick a name, and copy the token it gives you.")
-        .fixedSize(horizontal: false, vertical: true)
-      Button("Open @BotFather") { NSWorkspace.shared.open(URL(string: "https://t.me/BotFather")!) }.buttonStyle(.link)
+        .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+      Chip("Open @BotFather", icon: "paperplane") { NSWorkspace.shared.open(URL(string: "https://t.me/BotFather")!) }
       TextField("123456789:AA…", text: $model.token)
-        .textFieldStyle(.roundedBorder)
-        .font(.system(.body, design: .monospaced))
+        .font(.system(size: 13, design: .monospaced))
+        .modifier(FieldStyle())
         .onSubmit { Task { await model.connect() } }
-      DisclosureGroup("Optional: Copilot cloud agent", isExpanded: $model.showAdvanced) {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("A fine-grained GitHub token with “Agent tasks: read” (plus “Pull requests” and “Issues: write” to send @copilot instructions).")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          SecureField("github_pat_… (leave empty to skip)", text: $model.githubToken).textFieldStyle(.roundedBorder)
-        }.padding(.top, 4)
+      Divider()
+      Disclosure("Copilot cloud agent (optional)", isOpen: $model.showAdvanced)
+      if model.showAdvanced {
+        Hint("A fine-grained GitHub token with “Agent tasks: read” (plus “Pull requests” and “Issues: write” to send @copilot instructions).")
+        SecureField("github_pat_… (leave empty to skip)", text: $model.githubToken).modifier(FieldStyle())
       }
-      HStack {
-        Spacer()
-        if model.working { ProgressView().controlSize(.small) }
-        Button("Continue") { Task { await model.connect() } }
-          .keyboardShortcut(.defaultAction)
-          .disabled(model.token.trimmingCharacters(in: .whitespaces).isEmpty || model.working)
-      }
+    } actions: {
+      if model.working { ProgressView().controlSize(.small) }
+      PrimaryButton("Continue") { Task { await model.connect() } }
+        .disabled(model.token.trimmingCharacters(in: .whitespaces).isEmpty || model.working)
     }
   }
 
   private var linkView: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("2. Link your Telegram account").font(.headline)
+    stepPage("Step 2 of 3 · Link your account") {
       if let user = model.detected {
-        Label("Found \(user.displayName) (id \(user.id))", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-        Text("Only this account will be able to control your Mac through the bot.").foregroundStyle(.secondary)
-        HStack {
-          Button("Back") { model.backToToken() }
-          Spacer()
-          Button("Finish setup") { Task { await model.finish(ids: String(user.id)) } }.keyboardShortcut(.defaultAction)
+        Row("Found \(user.displayName)", subtitle: "Telegram user ID \(user.id)") {
+          Image(systemName: "checkmark.circle.fill").font(.system(size: 20)).foregroundStyle(.green)
         }
+        Hint("Only this account will be able to control your Mac through the bot.")
       } else {
         Text("Open **@\(model.bot?.username ?? "your bot")** on your phone or Mac and press **Start**.")
-        Button("Open @\(model.bot?.username ?? "bot") in Telegram") { model.openBot() }
+          .font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+        Chip("Open @\(model.bot?.username ?? "bot") in Telegram", icon: "paperplane", selected: true) { model.openBot() }
         HStack(spacing: 8) {
           ProgressView().controlSize(.small)
-          Text("Waiting for your message…").foregroundStyle(.secondary)
+          Text("Waiting for your message…").font(.system(size: 13)).foregroundStyle(.secondary)
         }
-        DisclosureGroup("Enter user ID manually") {
-          HStack {
-            TextField("123456789", text: $model.manualIds).textFieldStyle(.roundedBorder)
-            Button("Use") { Task { await model.finish(ids: model.manualIds) } }.disabled(model.manualIds.isEmpty)
-          }.padding(.top, 4)
-        }
-        HStack {
-          Button("Back") { model.backToToken() }
-          Spacer()
-          if model.tokenUnchanged && !model.existingIds.isEmpty {
-            Button("Keep current account (\(model.existingIds))") { Task { await model.finish(ids: model.existingIds) } }
+        Divider()
+        Disclosure("Enter user ID manually", isOpen: $manualOpen)
+        if manualOpen {
+          HStack(spacing: 8) {
+            TextField("123456789", text: $model.manualIds).modifier(FieldStyle())
+            Chip("Use") { Task { await model.finish(ids: model.manualIds) } }
+              .frame(width: 80)
+              .disabled(model.manualIds.isEmpty)
           }
         }
+      }
+    } actions: {
+      FooterButton("Back", icon: "chevron.left") { model.backToToken() }
+      if let user = model.detected {
+        PrimaryButton("Finish setup") { Task { await model.finish(ids: String(user.id)) } }
+      } else if model.tokenUnchanged && !model.existingIds.isEmpty {
+        FooterButton("Keep current account", icon: "person.crop.circle") { Task { await model.finish(ids: model.existingIds) } }
       }
     }
   }
 
+  private var failed: Bool {
+    model.progress.contains { if case .failed = $0.state { return true } else { return false } }
+  }
+
   private var installingView: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Text("3. Installing").font(.headline)
-      ForEach(model.progress) { p in
-        HStack(alignment: .top, spacing: 8) {
-          switch p.state {
-          case .pending: Image(systemName: "circle").foregroundStyle(.secondary)
-          case .running: ProgressView().controlSize(.small).frame(width: 16)
-          case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-          case .skipped: Image(systemName: "minus.circle").foregroundStyle(.secondary)
-          case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+    stepPage("Step 3 of 3 · Installing") {
+      VStack(spacing: 0) {
+        ForEach(Array(model.progress.enumerated()), id: \.element.id) { idx, p in
+          if idx > 0 { Divider().padding(.leading, 30) }
+          HStack(alignment: .top, spacing: 10) {
+            Group {
+              switch p.state {
+              case .pending: Image(systemName: "circle").foregroundStyle(.tertiary)
+              case .running: ProgressView().controlSize(.small)
+              case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+              case .skipped: Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+              case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+              }
+            }
+            .font(.system(size: 16))
+            .frame(width: 20, height: 20)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(p.id).font(.system(size: 13, weight: .medium))
+              if case let .skipped(why) = p.state { Text(why).font(.system(size: 11)).foregroundStyle(.secondary) }
+              if case let .failed(why) = p.state { Text(why).font(.system(size: 11)).foregroundStyle(.red).textSelection(.enabled) }
+            }
+            Spacer(minLength: 0)
           }
-          VStack(alignment: .leading) {
-            Text(p.id)
-            if case let .skipped(why) = p.state { Text(why).font(.caption).foregroundStyle(.secondary) }
-            if case let .failed(why) = p.state { Text(why).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
-          }
+          .padding(.vertical, 8)
         }
       }
-      if model.progress.contains(where: { if case .failed = $0.state { return true } else { return false } }) {
-        HStack {
-          Button("Open logs") { app.openLogs() }
-          Spacer()
-          Button("Back") { model.backToToken() }
-        }
+    } actions: {
+      if failed {
+        FooterButton("Open logs", icon: "doc.text") { app.openLogs() }
+        FooterButton("Back", icon: "chevron.left") { model.backToToken() }
       }
     }
   }
 
   private var doneView: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Label("You're all set", systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
-      if let bot = model.bot?.username {
-        Text("Bot: **@\(bot)** · Status: \(app.summary)")
-      } else {
-        Text("Status: \(app.summary)")
+    stepPage("All set") {
+      Row(model.bot?.username.map { "@\($0)" } ?? "Your bot", subtitle: app.summary) {
+        Image(systemName: "checkmark.seal.fill").font(.system(size: 22)).foregroundStyle(.green)
       }
-      VStack(alignment: .leading, spacing: 4) {
-        Text("• Restart running `copilot` sessions and reload VS Code windows so they load the hooks.")
-        Text("• Before you leave, send **/away** to the bot (or use the menu bar icon) so approvals go to your phone.")
-        Text("• Keep the Mac powered on and awake while you're away.")
-      }.fixedSize(horizontal: false, vertical: true)
-      HStack {
-        Button("Change bot or account…") { model.reconfigure() }
-        Spacer()
-        Button("Done") { SetupWindow.close() }.keyboardShortcut(.defaultAction)
-      }
+      Divider()
+      Tip("arrow.clockwise", "Restart running `copilot` sessions and reload VS Code windows so they load the hooks.")
+      Tip("paperplane", "Before you leave, send **/away** to the bot (or use the menu bar icon) so approvals go to your phone.")
+      Tip("moon.zzz", "Keep the Mac powered on and awake while you're away.")
+    } actions: {
+      FooterButton("Change bot or account…", icon: "arrow.triangle.2.circlepath") { model.reconfigure() }
+      PrimaryButton("Done") { SetupWindow.close() }
     }
+  }
+}
+
+struct Tip: View {
+  let icon: String
+  let text: LocalizedStringKey
+
+  init(_ icon: String, _ text: LocalizedStringKey) {
+    self.icon = icon
+    self.text = text
+  }
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 10) {
+      Image(systemName: icon)
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(Color.accentColor)
+        .frame(width: 24, height: 24)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.accentColor.opacity(0.12)))
+      Text(text).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+    }
+  }
+}
+
+struct FieldStyle: ViewModifier {
+  func body(content: Content) -> some View {
+    content
+      .textFieldStyle(.plain)
+      .padding(.horizontal, 10)
+      .frame(height: 32)
+      .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(white: 0.955)))
+      .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.black.opacity(0.08)))
+  }
+}
+
+/// Filled accent button for the main action of a step (Return triggers it).
+struct PrimaryButton: View {
+  let title: String
+  let action: () -> Void
+  @Environment(\.isEnabled) private var isEnabled
+
+  init(_ title: String, action: @escaping () -> Void) {
+    self.title = title
+    self.action = action
+  }
+
+  var body: some View {
+    Button(action: action) {
+      Text(title).font(.system(size: 13, weight: .semibold)).frame(maxWidth: .infinity, minHeight: 34)
+    }
+    .buttonStyle(PrimaryButtonStyle())
+    .keyboardShortcut(.defaultAction)
+    .opacity(isEnabled ? 1 : 0.5)
+  }
+}
+
+struct PrimaryButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .foregroundStyle(.white)
+      .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.accentColor.opacity(configuration.isPressed ? 0.8 : 1)))
+      .scaleEffect(configuration.isPressed ? 0.98 : 1)
+      .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+      .contentShape(Rectangle())
   }
 }
 
@@ -339,8 +424,13 @@ enum SetupWindow {
   static func show() {
     if window == nil {
       let model = SetupModel()
-      let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 440), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+      let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 560), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
       w.title = "Copilot Remote"
+      w.titleVisibility = .hidden
+      w.titlebarAppearsTransparent = true
+      w.isMovableByWindowBackground = true
+      w.appearance = NSAppearance(named: .aqua)
+      w.backgroundColor = PopoverBackgroundView.color
       w.isReleasedWhenClosed = false
       w.contentView = NSHostingView(rootView: SetupView(model: model))
       w.delegate = delegate
