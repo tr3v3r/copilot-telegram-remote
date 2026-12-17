@@ -11,8 +11,12 @@ final class AppModel: ObservableObject {
   @Published var busy: String?
   @Published var message: String?
   @Published var opensAtLogin = ServiceManager.opensAtLogin
+  @Published var autoAwayOnLock = UserDefaults.standard.object(forKey: "autoAwayOnLock") as? Bool ?? true
 
   private var timer: Timer?
+  /// Away mode was switched on by locking the screen, so unlocking switches back to Present.
+  private var lockedAway = false
+  private var lockObservers: [NSObjectProtocol] = []
 
   var configured: Bool { env.isComplete }
   var healthy: Bool { status != nil }
@@ -33,6 +37,7 @@ final class AppModel: ObservableObject {
 
   func launch() async {
     refreshEnv()
+    observeScreenLock()
     if Paths.isTranslocated {
       SetupWindow.show()
       return
@@ -115,7 +120,51 @@ final class AppModel: ObservableObject {
   }
 
   func setMode(_ mode: String) async {
+    lockedAway = false
     await run("Switching mode…") { try await LocalAPI.setMode(self.env, mode) }
+  }
+
+  func setAutoAwayOnLock(_ on: Bool) {
+    autoAwayOnLock = on
+    UserDefaults.standard.set(on, forKey: "autoAwayOnLock")
+    if !on { lockedAway = false }
+  }
+
+  private func observeScreenLock() {
+    guard lockObservers.isEmpty else { return }
+    let center = DistributedNotificationCenter.default()
+    lockObservers = [
+      center.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in
+        Task { @MainActor in await AppModel.shared.screenLocked() }
+      },
+      center.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { _ in
+        Task { @MainActor in await AppModel.shared.screenUnlocked() }
+      },
+    ]
+  }
+
+  /// Locking the screen means you've stepped away: route approvals and questions to Telegram.
+  func screenLocked() async {
+    guard autoAwayOnLock, configured else { return }
+    await refresh()
+    guard healthy, remoteMode == "present" else { return }
+    do {
+      try await LocalAPI.setMode(env, "away", source: "screen locked")
+      lockedAway = true
+    } catch {
+      message = "Couldn't switch to Away on lock: \(error.localizedDescription)"
+    }
+    await refresh()
+  }
+
+  /// Back at the Mac: undo only an Away switch made by locking, never a mode you chose yourself.
+  func screenUnlocked() async {
+    guard lockedAway else { return }
+    lockedAway = false
+    await refresh()
+    guard healthy, remoteMode == "away" else { return }
+    try? await LocalAPI.setMode(env, "present", source: "screen unlocked")
+    await refresh()
   }
 
   func testNotification() async {

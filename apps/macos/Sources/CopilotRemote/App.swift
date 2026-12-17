@@ -280,6 +280,11 @@ struct MenuContent: View {
       }
       .disabled(model.busy != nil)
       Hint(model.remoteMode == "away" ? "Telegram is in charge: approve, answer and instruct from your phone." : "Telegram only notifies. Switch to Away when you leave the Mac.")
+      Divider()
+      Row("Away when the screen is locked", subtitle: "Back to Present when you unlock, unless you changed the mode yourself") {
+        Toggle("", isOn: Binding(get: { model.autoAwayOnLock }, set: { model.setAutoAwayOnLock($0) }))
+          .toggleStyle(.switch).labelsHidden().controlSize(.small)
+      }
     } else {
       offline
     }

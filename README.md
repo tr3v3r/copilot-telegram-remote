@@ -78,7 +78,7 @@ flowchart LR
 | `ask_user` questions | answered on the Mac | sent to Telegram 🧪 |
 | End of a turn | session goes idle | turn is **held** for `IDLE_HOLD_SEC` so your next Telegram instruction continues the same session |
 
-Switch with `/away` and `/present` in Telegram, the VS Code status bar, or automatically after VS Code has been unfocused for N minutes (`copilotTelegramRemote.autoAwayAfterMinutes`).
+Switch with `/away` and `/present` in Telegram, the VS Code status bar, or automatically after VS Code has been unfocused for N minutes (`copilotTelegramRemote.autoAwayAfterMinutes`). The menu bar app also switches to Away when you lock the screen and back to Present when you unlock it (Remote mode tab → *Away when the screen is locked*; unlocking never overrides a mode you set yourself).
 
 **Typical flow:** start Copilot on the Mac → `/away` → leave → approve, answer and send instructions from your iPhone → `/present` when you're back.
 

@@ -123,9 +123,9 @@ enum LocalAPI {
     try await send(request(env, "GET", "/v1/status"))
   }
 
-  static func setMode(_ env: EnvFile, _ mode: String) async throws {
+  static func setMode(_ env: EnvFile, _ mode: String, source: String = "Mac app") async throws {
     struct R: Decodable { let remoteMode: String }
-    let _: R = try await send(request(env, "POST", "/v1/mode", body: ["mode": mode, "source": "Mac app"]))
+    let _: R = try await send(request(env, "POST", "/v1/mode", body: ["mode": mode, "source": source]))
   }
 
   static func testNotification(_ env: EnvFile) async throws -> Int {
