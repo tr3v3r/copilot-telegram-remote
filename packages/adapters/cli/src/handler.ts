@@ -16,11 +16,14 @@ import {
   type SessionStatus,
 } from '@ctr/core'
 import type { SessionRegistry } from '@ctr/session-registry'
-import { readLastAssistantMessage } from './transcript.js'
+import { readLastAssistantMessage, readTranscriptPhase, transcriptPathFor } from './transcript.js'
 
 type Payload = Record<string, unknown>
 
 const ACK_TIMEOUT_MS = 10_000
+/** Hooks and transcript must both be quiet this long before the transcript overrides the hook-derived status. */
+const TRANSCRIPT_GRACE_MS = 30_000
+const IDLE_RECONCILABLE: ReadonlySet<SessionStatus> = new Set(['STARTING', 'WORKING', 'WAITING_FOR_APPROVAL'])
 const BLOCK_STREAK_WARN = 7
 const STOP_CONTEXT =
   'IMPORTANT: The user has asked (remotely, via Telegram) for you to STOP now. Do not start new work or call further tools. End your turn with a short summary of the current state.'
@@ -167,19 +170,54 @@ export class HookHandler {
     }
   }
 
-  /** Marks sessions whose host process is gone as DISCONNECTED. */
+  /**
+   * Marks sessions whose host process is gone as DISCONNECTED, and reconciles the rest with their transcript:
+   * a VS Code chat shares one long-lived host process, and stopping or closing it fires no hook.
+   */
   checkLiveness(): void {
     for (const session of this.registry.listSessions({ activeOnly: true, limit: 200 })) {
-      if (session.agentType === 'cloud' || !session.agentPid || session.status === 'DISCONNECTED') continue
-      try {
-        process.kill(session.agentPid, 0)
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'ESRCH') continue
-        this.registry.addActivity(session.id, 'disconnected', `Host process ${session.agentPid} exited without sessionEnd`)
-        this.registry.cancelQueuedPrompts(session.id, 'session disconnected')
-        this.registry.updateSession(session.id, { status: 'DISCONNECTED', adapterStatus: 'disconnected', pendingInteractionId: null })
+      if (session.agentType === 'cloud' || session.status === 'DISCONNECTED') continue
+      if (session.agentPid) {
+        try {
+          process.kill(session.agentPid, 0)
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'ESRCH') {
+            this.registry.addActivity(session.id, 'disconnected', `Host process ${session.agentPid} exited without sessionEnd`)
+            this.registry.cancelQueuedPrompts(session.id, 'session disconnected')
+            this.registry.updateSession(session.id, { status: 'DISCONNECTED', adapterStatus: 'disconnected', pendingInteractionId: null })
+            continue
+          }
+        }
       }
+      this.reconcileWithTranscript(session)
     }
+  }
+
+  private reconcileWithTranscript(session: Session): void {
+    // A hook is holding the session (approval, question, idle hold): the hook flow owns its status.
+    if (session.pendingInteractionId) return
+    const now = Date.now()
+    if (now - session.lastActivityAt < TRANSCRIPT_GRACE_MS) return
+    const state = readTranscriptPhase(s(session.meta.transcriptPath) ?? transcriptPathFor(session.id))
+    if (!state || state.phase === 'running' || now - state.at < TRANSCRIPT_GRACE_MS) return
+
+    if (state.phase === 'idle') {
+      if (!IDLE_RECONCILABLE.has(session.status)) return
+      this.registry.addActivity(session.id, 'session', 'Turn ended without an agentStop hook; marked as waiting for input')
+      this.registry.updateSession(session.id, { status: 'WAITING_FOR_INPUT' })
+      return
+    }
+    const stopped = state.phase === 'aborted'
+    const dropped = this.registry.cancelQueuedPrompts(session.id, stopped ? 'stopped on the Mac' : 'session closed')
+    const note = dropped ? ` (${dropped} queued instruction(s) not delivered)` : ''
+    this.registry.addActivity(session.id, 'session', stopped ? `Stopped on the Mac${note}` : `Session closed${note}`)
+    this.registry.updateSession(session.id, {
+      status: stopped ? 'STOPPED' : 'COMPLETED',
+      stopRequested: false,
+      meta: { endReason: stopped ? 'user_abort' : 'shutdown' },
+    })
+    this.blockStreak.delete(session.id)
+    this.awaitingExecution.delete(session.id)
   }
 
   // ---------- events ----------
@@ -516,6 +554,8 @@ export class HookHandler {
     if (session.adapterStatus !== 'connected') patch.adapterStatus = 'connected'
     if (req.agentPid && req.agentPid !== session.agentPid) patch.agentPid = req.agentPid
     if (req.surface !== 'unknown' && session.agentType !== agentType) patch.agentType = agentType
+    const transcriptPath = s(p.transcriptPath) ?? s(p.transcript_path)
+    if (transcriptPath && session.meta.transcriptPath !== transcriptPath) patch.meta = { transcriptPath }
     if (root && !session.repoPath) {
       patch.repoPath = root
       patch.repoName = basename(root)

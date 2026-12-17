@@ -38,7 +38,7 @@ Research basis: [Copilot hooks reference](https://docs.github.com/en/copilot/ref
 | Wake a session that is **idle** at its prompt | 🚫 no public API: queued until the session runs again | 🚫 same (🧪 `/vscode_chat` can type into the *active* chat panel, which may not be the same session) | n/a |
 | Answer `ask_user` questions | 🧪 deny `ask_user` and pass your answer as the reason | 🧪 same | 🚫 |
 | Attach SDK to a running interactive session | 🚫 the SDK can only create or resume sessions in its own runtime; not used | 🚫 | 🚫 |
-| Disconnect detection | ✅ host PID liveness | ✅ runtime PID + extension heartbeat | ✅ task state |
+| Disconnect / stop detection | ✅ host PID liveness + session transcript (`abort`, `session.shutdown`, turn end) | ✅ runtime PID + extension heartbeat + session transcript | ✅ task state |
 
 ¹ VS Code runs the same Copilot runtime and hook format as the CLI (VS Code docs: "VS Code, the GitHub Copilot app, and GitHub Copilot CLI share this harness and its hook format"). Verified end to end with the CLI. Verify on your own VS Code version: VS Code agent hooks are in preview.
 
@@ -226,6 +226,7 @@ Key options: `REMOTE_MODE_DEFAULT`, `AWAY_ALLOW_ALL`, `IDLE_HOLD_SEC`, `PROGRESS
 | "Queued … session is idle" | Expected: no public API can wake an idle session. Use `/away` *before* the turn ends so it is held for your instruction. |
 | "Not delivered: the agent is no longer waiting" | You answered on the Mac, the hold timed out, or the turn was interrupted. |
 | Session shows 🔌 disconnected | The terminal or VS Code that hosted it was closed. |
+| Session stuck on *Working* after you pressed Stop or closed the chat | Copilot fires no hook for a user stop. The service reads `~/.copilot/session-state/<id>/events.jsonl` every 20 s and marks the session stopped, closed, or waiting about 30 s after the last activity. |
 | Sandbox enabled in Copilot CLI | Sandboxed hooks may be denied network access to `127.0.0.1`. Allow localhost or disable the session sandbox. |
 | Service not running | `launchctl print gui/$(id -u)/com.copilot-telegram-remote`; logs: `tail -f ~/Library/Application\ Support/copilot-telegram-remote/logs/service*.log`. Exit code 78 = invalid config: run `npm run setup`. |
 | `getUpdates` conflict during setup | The service is already polling. Stop it: `launchctl bootout gui/$(id -u)/com.copilot-telegram-remote`. |
