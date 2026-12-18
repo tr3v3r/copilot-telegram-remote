@@ -255,7 +255,7 @@ export class HookHandler {
       this.registry.touch(session.id, { status: 'STOPPED', stopRequested: false, pendingInteractionId: null })
       return { output: { behavior: 'deny', message: 'Stopped by the user via Telegram remote control.', interrupt: true } }
     }
-    if (this.getRemoteMode() === 'present') return { output: {} }
+    if (!this.routedToTelegram(session)) return { output: {} }
     if (this.config.PERMISSION_PASSTHROUGH_TOOLS.includes(info.toolName)) return { output: {} }
     // Sandbox-bypass requests ignore a hook "allow", so they still go through the normal approval flow.
     if (this.getAllowAll() && !info.dangerous && !info.sandboxBypass) {
@@ -323,7 +323,7 @@ export class HookHandler {
       }
     }
 
-    if (this.getRemoteMode() === 'present') {
+    if (!this.routedToTelegram(session)) {
       this.registry.addActivity(session.id, 'question', `Question (answer on the Mac): ${truncate(q.question, 300)}`)
       this.registry.touch(session.id, { status: 'WAITING_FOR_INPUT', meta: { localQuestion: truncate(q.question, 1500) } })
       return { output: {} }
@@ -393,9 +393,9 @@ export class HookHandler {
     }
 
     this.registry.touch(session.id, { status: 'WAITING_FOR_INPUT', lastResponse: lastResponse ?? session.lastResponse, pendingInteractionId: null })
-    if (this.getRemoteMode() !== 'away' || this.config.IDLE_HOLD_SEC === 0) return { output: {} }
+    if (!this.routedToTelegram(session) || this.config.IDLE_HOLD_SEC === 0) return { output: {} }
 
-    // Away mode: keep the turn open for a while so a Telegram instruction can continue this same session.
+    // Away mode (or a session started from Telegram): keep the turn open for a while so a Telegram instruction can continue this same session.
     const idle = this.registry.createInteraction({
       sessionId: session.id,
       kind: 'idle',
@@ -436,7 +436,9 @@ export class HookHandler {
       resolvedAt: Date.now(),
       deliveryNote: signal.aborted
         ? 'Hold ended (hook cancelled on the Mac).'
-        : 'Hold released — the session is now idle at the Mac prompt. New instructions will be queued until the session runs again.',
+        : session.meta.remote === true
+          ? 'Hold released — the headless session ended. Type in the project topic to resume it.'
+          : 'Hold released — the session is now idle at the Mac prompt. New instructions will be queued until the session runs again.',
     })
     return { output: {} }
   }
@@ -534,6 +536,11 @@ export class HookHandler {
 
   // ---------- helpers ----------
 
+  /** Sessions started from Telegram run headless: nobody can answer at the Mac, so they always go to Telegram. */
+  private routedToTelegram(session: Session): boolean {
+    return session.meta.remote === true || this.getRemoteMode() === 'away'
+  }
+
   private ensure(sessionId: string, req: HookRequest): Session {
     const p = req.payload
     const cwd = s(p.cwd)
@@ -545,6 +552,7 @@ export class HookHandler {
       repoName: root ? basename(root) : null,
       agentPid: req.agentPid,
       status: req.event === 'sessionStart' ? 'STARTING' : 'WORKING',
+      meta: { remote: Boolean(req.launchId), launchId: req.launchId ?? null },
     })
     if (created) {
       this.registry.addActivity(sessionId, 'session', `Discovered via ${req.event} hook (${agentType})`)
@@ -556,6 +564,10 @@ export class HookHandler {
     if (req.surface !== 'unknown' && session.agentType !== agentType) patch.agentType = agentType
     const transcriptPath = s(p.transcriptPath) ?? s(p.transcript_path)
     if (transcriptPath && session.meta.transcriptPath !== transcriptPath) patch.meta = { transcriptPath }
+    // A session resumed from Telegram, or resumed again on the Mac.
+    if ((req.launchId ?? null) !== (session.meta.launchId ?? null)) {
+      patch.meta = { ...patch.meta, remote: Boolean(req.launchId), launchId: req.launchId ?? null }
+    }
     if (root && !session.repoPath) {
       patch.repoPath = root
       patch.repoName = basename(root)

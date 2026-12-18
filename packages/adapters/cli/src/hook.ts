@@ -118,7 +118,7 @@ async function main(): Promise<void> {
   }
   const { surface, agentPid } = detectSurface()
   // No client-side timeout: the server enforces its own limits below the hook's timeoutSec.
-  const res = (await post(host, port, '/v1/hook', secret, { event, surface, agentPid, payload: trim(payload) }, 0)) as {
+  const res = (await post(host, port, '/v1/hook', secret, { event, surface, agentPid, launchId: process.env.CTR_LAUNCH_ID || null, payload: trim(payload) }, 0)) as {
     output?: unknown
     ackId?: string
   }

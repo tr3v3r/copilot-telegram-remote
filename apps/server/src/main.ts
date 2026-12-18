@@ -9,6 +9,7 @@ import { SessionRegistry } from '@ctr/session-registry'
 import { TelegramService } from '@ctr/telegram'
 import { Controller } from './controller.js'
 import { createHttpServer } from './http.js'
+import { Launcher } from './launcher.js'
 
 const EX_CONFIG = 78
 const MAX_LOG_BYTES = 20 * 1024 * 1024
@@ -75,6 +76,7 @@ async function main(): Promise<void> {
     hooks,
     vscode,
     cloud,
+    launcher: new Launcher(registry, config, log),
     initialMode: config.REMOTE_MODE_DEFAULT,
     initialAllowAll: config.AWAY_ALLOW_ALL,
     telegramStatus: () => telegram?.status ?? 'connecting',

@@ -22,6 +22,8 @@ export const hookRequestSchema = z.object({
   event: z.enum(HOOK_EVENTS),
   surface: z.enum(['cli', 'vscode', 'unknown']),
   agentPid: z.number().int().positive().nullable(),
+  /** Set when the Copilot process was started from Telegram (CTR_LAUNCH_ID in its environment). */
+  launchId: z.string().max(64).nullish(),
   payload: z.record(z.unknown()),
 })
 

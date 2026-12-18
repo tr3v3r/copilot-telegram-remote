@@ -12,6 +12,7 @@ Monitor and control the GitHub Copilot agents running on your Mac from a private
 
 - Copilot stops to ask for approval or an answer, and the work stalls until you're back at the Mac. With this app, those prompts come to your phone instead.
 - Approve or deny tool calls, answer questions, send follow-up instructions, or stop a session, all from Telegram.
+- Start new sessions from Telegram: type in a project topic whose session has ended (it's resumed), or use `/new`. They run as headless Copilot CLI sessions on the Mac.
 - Each project gets its own Telegram topic, with live status, progress and the agent's last response.
 - **Away** mode routes prompts to Telegram; **Present** mode only notifies. It switches to Away automatically when you lock the screen.
 - Works with sessions that are already running: Copilot **CLI**, **VS Code** agent mode and the Copilot **cloud agent**.
@@ -42,6 +43,7 @@ The Mac must stay on, awake and online while you're away.
 | `/status [id]` | service health, or one session card |
 | `/reply [id] <message>` | answer a pending question or held turn; otherwise sent as an instruction |
 | `/prompt [id] <message>` | send additional instructions |
+| `/new [project] <message>` | start a headless Copilot CLI session in a project (inside a topic: that project) |
 | `/stop [id]` | stop a session (asks for confirmation) |
 | `/logs [id]` | recent activity |
 | `/away`, `/present` | switch remote mode |
@@ -50,3 +52,5 @@ The Mac must stay on, awake and online while you're away.
 | `/help` | help |
 
 `id` is the session number shown as `#12`. Inside a project topic it's optional, and you can just type to reply.
+
+Typing in a topic whose session has ended resumes it with `copilot --resume` (or starts a new session if it can't be resumed, e.g. a VS Code chat). If the session is idle at the Mac prompt, the message is queued and a 🚀 button offers to run it in a new session instead. Sessions started from Telegram always send approvals and turn ends to Telegram, even in Present mode. Projects are limited to folders where Copilot has already run. Set `REMOTE_LAUNCH=false` in the service `.env` to turn this off, or `COPILOT_BIN` if `copilot` isn't found.

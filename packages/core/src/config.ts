@@ -92,6 +92,10 @@ export const configSchema = z
     GITHUB_TOKEN: z.string().optional(),
     CLOUD_POLL_SEC: z.coerce.number().int().min(30).max(3600).default(90),
     KEEP_AWAKE: bool.default('false'),
+    /** Lets Telegram start or resume headless Copilot CLI sessions in known project folders. */
+    REMOTE_LAUNCH: bool.default('true'),
+    /** Path to the `copilot` executable; found on PATH and in common install folders when unset. */
+    COPILOT_BIN: z.string().optional(),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   })
   .superRefine((cfg, ctx) => {
@@ -105,6 +109,9 @@ export const configSchema = z
   })
 
 export type AppConfig = z.infer<typeof configSchema>
+
+/** Every setting the service reads; kept out of the environment of processes it starts. */
+export const CONFIG_KEYS: readonly string[] = Object.keys(configSchema.innerType().shape)
 
 export class ConfigError extends Error {
   constructor(public readonly issues: string[]) {

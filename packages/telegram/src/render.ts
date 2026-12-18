@@ -288,13 +288,14 @@ export function renderHealth(h: HealthSnapshot): string {
 
 export const HELP_TEXT = `<b>Copilot Remote — commands</b>
 
-<b>Topics:</b> every project gets one topic (see the sidebar). Its card shows the latest active chat (subagents count as part of their chat); 💬 Chats switches to another one. Just type in the topic to talk to the shown chat; reply to a #N message to pick a chat. Commands inside a topic default to that session. 👀 = queued, 👍 = delivered.
+<b>Topics:</b> every project gets one topic (see the sidebar). Its card shows the latest active chat (subagents count as part of their chat); 💬 Chats switches to another one. Just type in the topic to talk to the shown chat; reply to a #N message to pick a chat. Commands inside a topic default to that session. 👀 = queued, 👍 = delivered. If the session in a topic has ended, typing there resumes it (or starts a new one) as a headless Copilot CLI session.
 
 /dashboard — live dashboard (pinned)
 /sessions — list active sessions
 /status [id] — service status, or one session's card
 /reply &lt;id&gt; &lt;message&gt; — answer a pending question (or send as next instruction)
 /prompt &lt;id&gt; &lt;message&gt; — send additional instructions
+/new [project] &lt;message&gt; — start a headless Copilot CLI session in a project (inside a topic: that project)
 /stop &lt;id&gt; — stop the agent (asks for confirmation)
 /logs &lt;id&gt; — recent activity
 /away — route approvals/questions to Telegram
@@ -311,6 +312,7 @@ Reply to any bot message that asks for text to send long answers.
 • Approvals → <code>permissionRequest</code> hook (needs /away mode)
 • Instructions while working → next tool boundary (<code>postToolUse</code>)
 • Instructions after a turn → next turn of the same session (<code>agentStop</code> block)
-• Idle sessions cannot be woken by any public API: instructions stay queued until the session runs again
+• Idle sessions cannot be woken by any public API: instructions stay queued until the session runs again (or tap 🚀 to run them in a new session)
+• Sessions started from Telegram send approvals and turn ends here in any mode
 • Stop → interrupts at the next permission check
 • Question answers → 🧪 experimental`

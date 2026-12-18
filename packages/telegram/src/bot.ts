@@ -4,6 +4,7 @@ import {
   escapeHtml as e,
   formatDuration,
   RateLimiter,
+  TERMINAL_STATUSES,
   truncate,
   type AgentType,
   type AppConfig,
@@ -63,6 +64,14 @@ const isLive = (s: Session): boolean => !s.endedAt && !ENDED_STATUSES.has(s.stat
 type ReplyTarget =
   | { kind: 'answer'; interactionId: string; expires: number }
   | { kind: 'prompt'; sessionId: string; expires: number }
+  | { kind: 'new'; repoPath: string; expires: number }
+
+/** A message that can still be run as a new session (inline button), e.g. because its session is idle at the Mac prompt. */
+interface LaunchOffer {
+  repoPath: string
+  text: string
+  expires: number
+}
 
 interface SendOptions {
   kb?: InlineKeyboard
@@ -95,6 +104,10 @@ interface Ack extends ReactionTarget {
 }
 
 const ACK_TTL_MS = 3_600_000
+const LAUNCH_OFFER_TTL_MS = 3_600_000
+/** Sessions whose Copilot process can no longer take instructions; a message for them starts (or resumes) one. */
+const isEnded = (s: Session): boolean => TERMINAL_STATUSES.has(s.status) || s.status === 'DISCONNECTED'
+const canLaunchIn = (s: Session): boolean => s.agentType !== 'cloud' && !!s.repoPath
 
 export interface TelegramServiceOptions {
   config: AppConfig
@@ -114,6 +127,8 @@ export class TelegramService {
   private readonly allowed: Set<number>
   private readonly sendQueues = new Map<number, Promise<unknown>>()
   private readonly replyTargets = new Map<string, ReplyTarget>()
+  private readonly launchOffers = new Map<string, LaunchOffer>()
+  private launchOfferSeq = 0
   private readonly cardTimers = new Map<string, NodeJS.Timeout>()
   private readonly projectCardTimers = new Map<string, { timer: NodeJS.Timeout; repost: boolean }>()
   private readonly progressAt = new Map<string, number>()
@@ -172,6 +187,7 @@ export class TelegramService {
       { command: 'status', description: 'Service status or a session card' },
       { command: 'reply', description: '<id> <message> — answer the agent' },
       { command: 'prompt', description: '<id> <message> — send instructions' },
+      { command: 'new', description: '[project] <message> — start a Copilot CLI session' },
       { command: 'stop', description: '<id> — stop the agent' },
       { command: 'logs', description: '<id> — recent activity' },
       { command: 'away', description: 'Route approvals/questions to Telegram' },
@@ -562,8 +578,8 @@ export class TelegramService {
     }
   }
 
-  private shouldNotify(): boolean {
-    return this.config.NOTIFY_WHEN_PRESENT || this.controller.getRemoteMode() === 'away'
+  private shouldNotify(s?: Session): boolean {
+    return this.config.NOTIFY_WHEN_PRESENT || this.controller.getRemoteMode() === 'away' || s?.meta.remote === true
   }
 
   private dedupe(key: string, windowMs = 10_000): boolean {
@@ -613,7 +629,7 @@ export class TelegramService {
   private onSession(s: Session, prev: SessionStatus | null): void {
     this.scheduleDashboard()
     if (prev === null) {
-      this.scheduleProjectCard(s, this.shouldNotify())
+      this.scheduleProjectCard(s, this.shouldNotify(s))
       return
     }
     if (prev !== s.status) {
@@ -624,14 +640,14 @@ export class TelegramService {
     const mode = this.config.PROGRESS_NOTIFICATIONS
     if (mode === 'off') return
     if (mode === 'draft' && this.draftsEnabled) {
-      if (s.status === 'WORKING' && this.shouldNotify()) void this.sendDraft(s)
+      if (s.status === 'WORKING' && this.shouldNotify(s)) void this.sendDraft(s)
       return
     }
     const now = Date.now()
     if (now - (this.progressAt.get(s.id) ?? 0) < this.config.PROGRESS_MIN_INTERVAL_SEC * 1000) return
     this.progressAt.set(s.id, now)
     if (mode === 'edit' || mode === 'draft') this.scheduleCard(s.id, 0)
-    else if (this.shouldNotify() && s.status === 'WORKING') {
+    else if (this.shouldNotify(s) && s.status === 'WORKING') {
       const last = this.registry.recentActivity(s.id, 1)[0]
       if (last) void this.broadcastSession(s, `⚙️ ${sessionTitle(s)} · <i>${e(truncate(last.text, 300))}</i>`, { silent: true })
     }
@@ -639,7 +655,7 @@ export class TelegramService {
 
   private async lifecycleNotice(sessionId: string, prev: SessionStatus): Promise<void> {
     const s = this.registry.getSession(sessionId)
-    if (!s || s.status === prev || !this.shouldNotify()) return
+    if (!s || s.status === prev || !this.shouldNotify(s)) return
     if (!this.dedupe(`${s.id}:${s.status}`)) return
     const duration = formatDuration((s.endedAt ?? Date.now()) - s.startedAt)
     const cardBtn = new InlineKeyboard().text('📌 Show this chat', `P:s:${s.ref}`)
@@ -1121,6 +1137,27 @@ export class TelegramService {
       if (!text) return void ctx.reply('Usage: /vscode_chat &lt;id&gt; &lt;message&gt;', { parse_mode: 'HTML' })
       await ctx.reply(this.formatResult(await this.controller.sendToVscodeChat(s.id, text)), { parse_mode: 'HTML' })
     })
+    bot.command('new', async (ctx) => {
+      const raw = (typeof ctx.match === 'string' ? ctx.match : '').trim()
+      const inTopic = this.topicSession(ctx)
+      if (inTopic) {
+        if (!canLaunchIn(inTopic)) return void ctx.reply('Sessions can only be started in local projects (not cloud tasks).')
+        if (!raw) return void this.askForText(ctx.chat.id, { kind: 'new', repoPath: inTopic.repoPath!, expires: 0 }, `New session in <b>${e(inTopic.repoName ?? inTopic.repoPath!)}</b>`, inTopic)
+        return this.launch(ctx, inTopic.repoPath!, raw)
+      }
+      const projects = this.launchableProjects()
+      if (!projects.length) return void ctx.reply('No known projects yet. Run Copilot once in a project on the Mac, then it can be started from here.')
+      const { token, text } = this.parseArgs(ctx)
+      const named = token ? projects.find((p) => (p.repoName ?? '').toLowerCase() === token.toLowerCase()) : undefined
+      if (named && text) return this.launch(ctx, named.repoPath!, text)
+      const prompt = named ? '' : raw
+      const kb = new InlineKeyboard()
+      for (const [n, p] of (named ? [named] : projects).entries()) {
+        kb.text(`📁 ${truncate(p.repoName ?? p.repoPath!, 28)}`, prompt ? `n:${this.offerLaunch(p.repoPath!, prompt)}` : `N:${p.ref}`)
+        if (n % 2 === 1) kb.row()
+      }
+      await ctx.reply(prompt ? 'Start a new Copilot CLI session with this message in which project?' : 'Start a new Copilot CLI session in which project?', { reply_markup: kb })
+    })
     bot.command('stop', async (ctx) => {
       const { session: s } = this.resolveSession(ctx)
       if (!s) return
@@ -1169,6 +1206,36 @@ export class TelegramService {
     return this.controller.sendPrompt(s.id, text)
   }
 
+  /** Folders sessions can be started in: the project of each recent local session, newest first. */
+  private launchableProjects(): Session[] {
+    const seen = new Set<string>()
+    const out: Session[] = []
+    for (const s of this.registry.listSessions({ limit: 200 })) {
+      if (!canLaunchIn(s) || seen.has(s.repoPath!)) continue
+      seen.add(s.repoPath!)
+      out.push(s)
+    }
+    return out.slice(0, 10)
+  }
+
+  private offerLaunch(repoPath: string, text: string): string {
+    const now = Date.now()
+    for (const [k, o] of this.launchOffers) if (o.expires < now) this.launchOffers.delete(k)
+    const key = (++this.launchOfferSeq).toString(36)
+    this.launchOffers.set(key, { repoPath, text, expires: now + LAUNCH_OFFER_TTL_MS })
+    return key
+  }
+
+  /** Starts a headless Copilot CLI session in the folder (resuming `resume` when it's an ended CLI session). */
+  private async launch(ctx: Context, repoPath: string, text: string, resume?: Session): Promise<void> {
+    if (ctx.message) await this.react({ chatId: ctx.chat!.id, messageId: ctx.message.message_id }, '👀')
+    const r = await this.controller.startSession({ repoPath, text, resumeSessionId: resume?.id })
+    if (ctx.message) await this.react({ chatId: ctx.chat!.id, messageId: ctx.message.message_id }, r.ok ? '👍' : '🤷')
+    const thread = r.session ? this.projectThread(r.session, ctx.chat!.id) : null
+    const kb = thread && thread !== ctx.msg?.message_thread_id ? new InlineKeyboard().url('📂 Open project topic', `https://t.me/${this.botUsername}/${thread}`) : undefined
+    await ctx.reply(this.formatResult(r), { parse_mode: 'HTML', reply_markup: kb, disable_notification: r.ok })
+  }
+
   private async sendCardTo(chatId: number, s: Session): Promise<void> {
     const { text, kb } = this.cardParts(s)
     const mid = await this.sendToSession(s, chatId, text, { kb, silent: true })
@@ -1215,6 +1282,20 @@ export class TelegramService {
         if (!s) return void answer('Chat not found')
         const fromCard = ctx.callbackQuery.message?.message_id === this.registry.getProjectTopic(projectKey(s), chatId)?.cardMessageId
         return void answer(await this.onProjectCardAction(chatId, action, s, fromCard))
+      }
+      if (scope === 'n' && action) {
+        const offer = this.launchOffers.get(action)
+        if (!offer || offer.expires < Date.now()) return void answer('This offer expired; send the message again')
+        this.launchOffers.delete(action)
+        await answer('Starting a new session…')
+        await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => undefined)
+        return this.launch(ctx, offer.repoPath, offer.text)
+      }
+      if (scope === 'N' && action) {
+        const s = this.registry.findSession(action)
+        if (!s || !canLaunchIn(s)) return void answer('Project not found')
+        await answer()
+        return this.askForText(chatId, { kind: 'new', repoPath: s.repoPath!, expires: 0 }, `New session in <b>${e(s.repoName ?? s.repoPath!)}</b>`, s)
       }
       if (scope === 'D') {
         await answer()
@@ -1350,6 +1431,9 @@ export class TelegramService {
 
       if (target && target.expires >= Date.now()) {
         this.replyTargets.delete(key)
+        if (target.kind === 'new') return this.launch(ctx, target.repoPath, text)
+        const prompted = target.kind === 'prompt' ? this.registry.getSession(target.sessionId) : null
+        if (prompted && isEnded(prompted) && canLaunchIn(prompted)) return this.launch(ctx, prompted.repoPath!, text, prompted)
         let result: DeliveryResult
         let ack: Ack | null = null
         if (target.kind === 'answer') {
@@ -1375,9 +1459,14 @@ export class TelegramService {
 
       const s = this.topicSession(ctx)
       if (s) {
+        if (isEnded(s) && canLaunchIn(s)) return this.launch(ctx, s.repoPath!, text, s)
         const replyTarget = this.replyTargetFor(s)
         const ack = this.registerAck(ctx, s, text, replyTarget.kind === 'answer' ? replyTarget.interactionId : undefined)
-        return this.acknowledge(ctx, ack, await this.replyToSession(s, text))
+        const result = await this.replyToSession(s, text)
+        // Idle at the Mac prompt: nothing can wake it, so offer to run the message in a new session instead.
+        const idle = result.outcome === 'queued' && s.status === 'WAITING_FOR_INPUT' && !s.pendingInteractionId && canLaunchIn(s)
+        const kb = idle ? new InlineKeyboard().text('🚀 Run in a new session instead', `n:${this.offerLaunch(s.repoPath!, text)}`) : undefined
+        return this.acknowledge(ctx, ack, result, kb)
       }
       const hint = this.topicsEnabled
         ? 'To talk to an agent, type in its project topic (see the sidebar or 📊 Dashboard), or reply to a bot message that asks for text.'
@@ -1408,9 +1497,9 @@ export class TelegramService {
   }
 
   /** Confirms a message typed in a topic with a reaction (👍 delivered, 👀 queued, 🤷 failed) instead of a reply. */
-  private async acknowledge(ctx: Context, ack: Ack | null, r: DeliveryResult): Promise<void> {
+  private async acknowledge(ctx: Context, ack: Ack | null, r: DeliveryResult, kb?: InlineKeyboard): Promise<void> {
     const reply = (silent = false) =>
-      ctx.reply(this.formatResult(r), { parse_mode: 'HTML', disable_notification: silent, reply_parameters: { message_id: ctx.msg!.message_id } })
+      ctx.reply(this.formatResult(r), { parse_mode: 'HTML', disable_notification: silent, reply_parameters: { message_id: ctx.msg!.message_id }, reply_markup: kb })
     if (!ack) return void (await reply())
     if (r.outcome === 'delivered') return this.finishAck(ack, '👍')
     if (!r.ok) ack.matched = true

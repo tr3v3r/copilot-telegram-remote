@@ -6,6 +6,7 @@ import {
   type HealthSnapshot,
   type Interaction,
   type InteractionResponse,
+  type LaunchResult,
   type QueuedPrompt,
   type RemoteMode,
   type Session,
@@ -15,6 +16,7 @@ import type { HookHandler } from '@ctr/adapter-cli'
 import type { CloudPoller } from '@ctr/adapter-cloud'
 import type { VscodeBridge } from '@ctr/adapter-vscode'
 import type { SessionRegistry } from '@ctr/session-registry'
+import type { Launcher } from './launcher.js'
 
 const CONFIRM_WAIT_MS = 6000
 
@@ -37,6 +39,7 @@ export interface ControllerDeps {
   hooks: HookHandler
   vscode: VscodeBridge
   cloud: CloudPoller | null
+  launcher: Launcher
   initialMode: RemoteMode
   initialAllowAll: boolean
   telegramStatus: () => HealthSnapshot['telegram']
@@ -160,6 +163,12 @@ export class Controller extends EventEmitter<{ mode: [mode: RemoteMode, source: 
     }
   }
 
+  async startSession(input: { repoPath: string; text: string; resumeSessionId?: string }): Promise<LaunchResult> {
+    const old = input.resumeSessionId ? this.d.registry.getSession(input.resumeSessionId) : null
+    const resume = old && this.d.launcher.canResume(old) ? old : undefined
+    return this.d.launcher.start({ repoPath: input.repoPath, text: input.text, resume })
+  }
+
   async sendToVscodeChat(sessionId: string, text: string): Promise<DeliveryResult> {
     const s = this.d.registry.getSession(sessionId)
     if (!s) return { ok: false, outcome: 'not_found', message: 'Session not found.' }
@@ -185,6 +194,9 @@ export class Controller extends EventEmitter<{ mode: [mode: RemoteMode, source: 
     const dropped = this.d.registry.cancelQueuedPrompts(s.id, 'stop requested')
     this.d.registry.addActivity(s.id, 'stop', 'Stop requested from Telegram')
     const pending = s.pendingInteractionId ? this.d.registry.getInteraction(s.pendingInteractionId) : null
+    if (!pending && s.status === 'WORKING' && this.d.launcher.interrupt(s.id)) {
+      return { ok: true, outcome: 'delivered', message: `#${s.ref} was started from Telegram; its Copilot CLI process was interrupted.` }
+    }
     if (pending?.state === 'pending' && this.d.registry.hasInteractionWaiter(pending.id)) {
       const r = await this.respond(pending.id, { type: 'stop' })
       if (r.outcome === 'delivered') return { ok: true, outcome: 'delivered', message: `Stop delivered to #${s.ref}: the pending request was denied and the agent interrupted.` }

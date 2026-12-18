@@ -127,6 +127,11 @@ export interface DeliveryResult {
   message: string
 }
 
+export interface LaunchResult extends DeliveryResult {
+  /** The new or resumed session, once its first hook arrived. */
+  session?: Session
+}
+
 /**
  * Implemented by the server. The Telegram layer calls these and never talks to adapters directly.
  */
@@ -137,6 +142,12 @@ export interface SessionController {
   requestStop(sessionId: string): Promise<DeliveryResult>
   /** Experimental: types text into the active VS Code chat panel; cannot guarantee it is the same session. */
   sendToVscodeChat(sessionId: string, text: string): Promise<DeliveryResult>
+  /**
+   * Starts a headless Copilot CLI session (`copilot -p`) in a project folder. With `resumeSessionId`, that
+   * ended CLI session is resumed instead when possible. Approvals and end-of-turn holds of such sessions are
+   * always routed to Telegram.
+   */
+  startSession(input: { repoPath: string; text: string; resumeSessionId?: string }): Promise<LaunchResult>
   getRemoteMode(): RemoteMode
   setRemoteMode(mode: RemoteMode, source: string): void
   /** Away mode "allow all": non-dangerous tool calls are auto-approved instead of routed to Telegram. */
